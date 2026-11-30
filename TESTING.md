@@ -21,6 +21,12 @@ Depending on what components were modified, you only need to run the relevant te
 ## 1. Firmware Tests
 Use the command line to build and upload the firmware.
 
+The rainbow timing logic also has a hardware-independent test. On Windows, from a Visual Studio Developer Command Prompt at the repository root, run:
+```powershell
+cl /nologo /EHsc /W4 /WX /Fo"firmware\.pio\rainbow_test.obj" /Fe"firmware\.pio\rainbow_test.exe" firmware\test\rainbow_test.cpp
+.\firmware\.pio\rainbow_test.exe
+```
+
 1. Open a terminal and navigate to the `firmware` directory:
    ```bash
    cd firmware
@@ -80,6 +86,15 @@ Use the command line to run the Rust bridge application. Ensure the firmware is 
    - Select the correct type and **Save to device**; verify both "Saved on device" labels update. Power-cycle the device and verify the boot animation and presence color use the saved type and count, and that `config.json` contains neither.
    - Run `cargo run --example hid_cmd -- set_led_type 4` and verify the reply is `ERROR`; run `get_led_type` and verify the active type is unchanged and `count` is `4`.
    - Connect firmware 0.7.1; verify the LED count slider still works while the section reports that the LED type selector needs firmware 0.7.2.
+9. **Rainbow Presence Check:**
+   - Verify presence names sit close to their mode selectors, with color pickers immediately after the selectors.
+   - On firmware 0.7.3 or newer, select **RAINBOW** for a presence state. Verify the color picker is replaced by a **Speed** slider alongside the mode selector, including at the minimum window width. Save and verify the current state updates without another Teams state change.
+   - Confirm all LEDs cycle through colors together, that speed 100 is noticeably faster than speed 1, and that brightness, calibration, transitions, calibration-test exit, and watchdog recovery still work.
+   - Reopen the settings and verify the speed persisted. Switch back to a color mode and verify its previous color was retained.
+   - With older firmware or an unverified version, confirm the warning is shown and the lamp is off for rainbow states; other modes still work.
+   - Run `cargo run --example hid_cmd -- rainbow 0` and `rainbow 101`; verify `ERROR` and that the previously commanded state is unchanged.
+   - On firmware 0.7.4 or newer, select **RAINBOW_RING** and verify colors rotate around the full chain; speed 100 rotates faster than speed 1. Confirm a one-LED chain cycles colors, while the original **RAINBOW** still changes all LEDs together.
+   - Change brightness, calibration, LED count, and LED type while the ring is active; confirm its per-LED colors remain distinct. Verify transitions both into and out of the ring, calibration-test exit, and watchdog recovery. Firmware 0.7.3 should still support **RAINBOW**, but warn and turn off for **RAINBOW_RING**.
 
 ---
 

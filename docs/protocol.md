@@ -144,6 +144,18 @@ Switches the active chipset immediately; the current presence color is re-sent i
 - **Response:** Standard `0x02` OK.
 - To cancel a preview the host sends `0x12` again with the saved type and `P2 = 0`.
 
+### 0x13: Rainbow
+Cycles all LEDs together through the color spectrum, respecting the global brightness, color calibration, and transition duration.
+- **Parameters:** P1 is color speed `1`-`100` (slowest to fastest); P2-P4 are ignored. One cycle takes 30 seconds at `1` and 3 seconds at `100`, with a linear increase in speed between them.
+- **Response:** Standard `0x02` OK. A speed outside `1`-`100` returns `0xFF` ERROR without changing the last commanded presence state.
+- Supported since firmware 0.7.3. The bridge turns the LEDs off for a rainbow mapping if the firmware version is older or cannot be verified, and shows a warning in the settings window.
+
+### 0x14: Rainbow Ring
+Rotates a continuous rainbow around the active LED chain, with a different hue at each position. The global brightness, color calibration, and crossfade transitions apply to every LED.
+- **Parameters:** P1 is speed `1`-`100`; P2-P4 are ignored. One full rotation takes 30 seconds at `1` and 3 seconds at `100`, with a linear increase in speed between them. A single LED cycles through the colors.
+- **Response:** Standard `0x02` OK. A speed outside `1`-`100` returns `0xFF` ERROR without changing the last commanded presence state.
+- Supported since firmware 0.7.4. The bridge turns the LEDs off for a rainbow ring mapping if the firmware version is older or cannot be verified, and shows a warning in the settings window. Firmware 0.7.3 still supports the original synchronized rainbow.
+
 ## Responses (Input Report)
 
 The device may send an Input Report back to the host, formatted as:
@@ -158,7 +170,7 @@ The device may send an Input Report back to the host, formatted as:
 - `0x11`: **LED_TYPE** - Followed by active type, saved type, type count, and flags as described above.
 - `0xFF`: **ERROR** - Unknown command ID or invalid data.
 
-Older firmware returns `0xFF` for calibration commands; the bridge treats that as calibration unsupported and continues normal presence control. Firmware before 0.7.1 likewise returns `0xFF` for the LED count commands, and the bridge hides the LED count controls. Firmware before 0.7.2 returns `0xFF` for the LED type commands, and the bridge hides the LED type selector.
+Older firmware returns `0xFF` for calibration commands; the bridge treats that as calibration unsupported and continues normal presence control. Firmware before 0.7.1 likewise returns `0xFF` for the LED count commands, and the bridge hides the LED count controls. Firmware before 0.7.2 returns `0xFF` for the LED type commands, and the bridge hides the LED type selector. Firmware before 0.7.3 does not support rainbow, and firmware before 0.7.4 does not support rainbow ring.
 
 ## Error Handling & Edge Cases
 

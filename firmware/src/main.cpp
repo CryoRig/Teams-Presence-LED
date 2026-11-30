@@ -10,6 +10,8 @@
 #include "UsbManager.h"
 #include "protocol.h"
 #include "HardwareConfig.h"
+#include "Rainbow.h"
+#include "LedFrames.h"
 
 using namespace proto;
 
@@ -29,7 +31,7 @@ class LampWS2812BV5Controller
 // --- Firmware Version ---
 #define FW_VERSION_MAJOR 0
 #define FW_VERSION_MINOR 7
-#define FW_VERSION_PATCH 2
+#define FW_VERSION_PATCH 4
 // Hardware variant byte in the VERSION response (protocol.md). 1 = Seeed XIAO ESP32-S3.
 #define HW_VARIANT TPB_HW_VARIANT
 
@@ -50,6 +52,9 @@ class LampWS2812BV5Controller
 
 CRGB leds[MAX_LEDS];
 CRGB bootColors[MAX_LEDS];
+CRGB logicalColors[MAX_LEDS];
+CRGB frameColors[MAX_LEDS];
+CRGB previousColors[MAX_LEDS];
 uint8_t ledCount = DEFAULT_LED_COUNT;
 uint8_t savedLedCount = DEFAULT_LED_COUNT;
 CLEDController* ledController = nullptr;
@@ -83,6 +88,8 @@ enum State {
     STATE_SOLID,
     STATE_BREATHE,
     STATE_BREATHE_SLOW,
+    STATE_RAINBOW,
+    STATE_RAINBOW_RING,
     STATE_DISCONNECTED,
     STATE_CALIBRATION_TEST
 };
@@ -103,7 +110,6 @@ Preferences calibrationPreferences;
 
 State currentState = STATE_OFF;
 CRGB targetColor = CRGB::Black;
-CRGB lastLogicalColor = CRGB::Black;
 State lastCommandedState = STATE_OFF;
 CRGB lastCommandedColor = CRGB::Black;
 CRGB calibrationTestColor = CRGB::White;
@@ -111,9 +117,10 @@ unsigned long lastHeartbeat = 0;
 unsigned long lastFrameTime = 0;
 unsigned long lastUsbKeepalive = 0;
 float breatheAngle = 0.0f;
+uint32_t rainbowPhase = 0;
+uint8_t rainbowSpeed = 50;
 
 // Transition state
-CRGB previousColor = CRGB::Black;
 unsigned long transitionStartTime = 0;
 bool isTransitioning = false;
 unsigned int transitionDurationMs = 500;
@@ -215,6 +222,10 @@ void applyLedCount(uint8_t count) {
         fill_solid(leds + count, ledCount - count, CRGB::Black);
         FastLED.show();
     }
+    uint8_t firstChanged = min(count, ledCount);
+    uint8_t changedCount = max(count, ledCount) - firstChanged;
+    fill_solid(logicalColors + firstChanged, changedCount, CRGB::Black);
+    fill_solid(previousColors + firstChanged, changedCount, CRGB::Black);
     ledCount = count;
     if (ledController) ledController->setLeds(leds, ledCount);
 }
@@ -266,20 +277,27 @@ void showBootColors() {
     FastLED.show();
 }
 
-// --- Helper: set all LEDs to a color and show ---
-void showSolid(CRGB color, bool force = false) {
-    // Cache logical colors so output correction is never applied cumulatively.
-    if (!force && color == lastLogicalColor) return;
-
-    lastLogicalColor = color; // Update the cache
-    fill_solid(leds, ledCount, calibratedColor(color));
+void refreshFrame() {
+    for (int i = 0; i < ledCount; i++) {
+        leds[i] = calibratedColor(logicalColors[i]);
+    }
     FastLED.show();
+}
+
+void showFrame(const CRGB* colors, bool force = false) {
+    bool changed = updateFrame(logicalColors, colors, ledCount);
+    if (changed || force) refreshFrame();
+}
+
+void showSolid(CRGB color, bool force = false) {
+    fill_solid(frameColors, ledCount, color);
+    showFrame(frameColors, force);
 }
 
 // --- Helper: start a transition if enabled ---
 void startStateTransition() {
     if (transitionDurationMs > 0) {
-        previousColor = lastLogicalColor;
+        for (int i = 0; i < ledCount; i++) previousColors[i] = logicalColors[i];
         transitionStartTime = millis();
         isTransitioning = true;
     }
@@ -375,9 +393,19 @@ void onUsbCommand(uint8_t cmd, uint8_t p1, uint8_t p2, uint8_t p3, uint8_t p4) {
         case CMD_BREATHE_SLOW:
             setPresenceState(STATE_BREATHE_SLOW, CRGB(p1, p2, p3));
             break;
+        case CMD_RAINBOW:
+        case CMD_RAINBOW_RING:
+            if (!rainbow::validSpeed(p1)) {
+                markHostAlive();
+                response[0] = STATUS_ERROR;
+                break;
+            }
+            rainbowSpeed = p1;
+            setPresenceState(cmd == CMD_RAINBOW ? STATE_RAINBOW : STATE_RAINBOW_RING, CRGB::Black);
+            break;
         case CMD_BRIGHTNESS:
             FastLED.setBrightness(p1);
-            showSolid(lastLogicalColor, true); // Re-push the cached color at the new brightness
+            refreshFrame();
             markHostAlive();
             break;
         case CMD_TRANSITION:
@@ -411,7 +439,7 @@ void onUsbCommand(uint8_t cmd, uint8_t p1, uint8_t p2, uint8_t p3, uint8_t p4) {
             return;
         case CMD_PREVIEW_CALIBRATION:
             calibration = clampCalibration({p1, p2, p3, p4});
-            showSolid(lastLogicalColor, true);
+            refreshFrame();
             markHostAlive();
             break;
         case CMD_SAVE_CALIBRATION:
@@ -425,7 +453,7 @@ void onUsbCommand(uint8_t cmd, uint8_t p1, uint8_t p2, uint8_t p3, uint8_t p4) {
                 // Discard the previewed profile and show the stored one again.
                 loadCalibration();
                 exitCalibrationTest();
-                showSolid(lastLogicalColor, true);
+                refreshFrame();
                 break;
             }
             isTransitioning = false;
@@ -445,7 +473,7 @@ void onUsbCommand(uint8_t cmd, uint8_t p1, uint8_t p2, uint8_t p3, uint8_t p4) {
             }
             applyLedCount(p1);
             if (p2 == LED_COUNT_PERSIST) saveLedCount();
-            showSolid(lastLogicalColor, true);
+            refreshFrame();
             break;
         case CMD_GET_LED_TYPE:
             markHostAlive();
@@ -459,7 +487,7 @@ void onUsbCommand(uint8_t cmd, uint8_t p1, uint8_t p2, uint8_t p3, uint8_t p4) {
             }
             applyLedType(p1);
             if (p2 == LED_TYPE_PERSIST) saveLedType();
-            showSolid(lastLogicalColor, true);
+            refreshFrame();
             break;
         default:
             response[0] = STATUS_ERROR;
@@ -486,8 +514,6 @@ void setup() {
     loadCalibration();
 #if TPB_LED_POWER_PIN < 0
     showSolid(CRGB::Black);
-#else
-    lastLogicalColor = CRGB::Black;
 #endif
 
 #if TPB_LED_POWER_PIN < 0
@@ -509,7 +535,7 @@ void loop() {
             delay(10);
             fill_solid(leds, MAX_LEDS, CRGB::Black);
             FastLED.show();
-            lastLogicalColor = CRGB::Black;
+            fill_solid(logicalColors, MAX_LEDS, CRGB::Black);
         }
     }
     if (!enableLedPower) {
@@ -534,6 +560,7 @@ void loop() {
 
     // 3. Animation Logic (frame-rate limited)
     if (now - lastFrameTime >= FRAME_MS) {
+        unsigned long frameElapsed = now - lastFrameTime;
         lastFrameTime = now;
 
         CRGB nextColor = CRGB::Black;
@@ -544,6 +571,13 @@ void loop() {
             nextColor = getBreatheColor(BREATHE_SPEED_MODERATE, targetColor);
         } else if (currentState == STATE_BREATHE_SLOW) {
             nextColor = getBreatheColor(BREATHE_SPEED_SLOW, targetColor);
+        } else if (currentState == STATE_RAINBOW || currentState == STATE_RAINBOW_RING) {
+            rainbowPhase = rainbow::advance(rainbowPhase, frameElapsed, rainbowSpeed);
+            if (currentState == STATE_RAINBOW_RING) {
+                fl::fill_rainbow_circular(frameColors, ledCount, rainbow::hue(rainbowPhase), false);
+            } else {
+                nextColor = CHSV(rainbow::hue(rainbowPhase), 255, 255);
+            }
         } else if (currentState == STATE_DISCONNECTED) {
             nextColor = getBreatheColor(BREATHE_SPEED_MODERATE, CRGB(255, 255, 255));
         } else if (currentState == STATE_SOLID) {
@@ -552,18 +586,22 @@ void loop() {
             nextColor = CRGB::Black;
         }
 
+        if (currentState != STATE_RAINBOW_RING) {
+            fill_solid(frameColors, ledCount, nextColor);
+        }
+
         if (isTransitioning) {
             unsigned long elapsed = now - transitionStartTime;
             if (elapsed >= transitionDurationMs) {
                 isTransitioning = false;
-                showSolid(nextColor, true); // Force update at end of transition
+                showFrame(frameColors, true); // Force update at end of transition
             } else {
                 uint8_t progress = (elapsed * 255) / transitionDurationMs;
-                CRGB blended = blend(previousColor, nextColor, progress);
-                showSolid(blended, true); // Force update during transition
+                blendFrame(frameColors, previousColors, ledCount, progress);
+                showFrame(frameColors, true);
             }
         } else {
-            showSolid(nextColor);
+            showFrame(frameColors);
         }
     }
 }

@@ -3,6 +3,7 @@
 //!   cargo run --example hid_cmd -- <command> [p1] [p2] [p3] [p4]
 //!
 //! Commands: ping | off | solid R G B | breathe R G B | breathe_slow R G B |
+//!           rainbow SPEED (1-100) | rainbow_ring SPEED (1-100) |
 //!           brightness N | transition MS | reset | bootloader | version |
 //!           get_calibration | preview_calibration R G B GAMMA_TENTHS | save_calibration |
 //!           calibration_test 0|1|255 | get_led_count | set_led_count N [0=preview|1=persist] |
@@ -53,6 +54,8 @@ fn main() {
         "set_led_count" => (0x10, p(1), p(2), 0, 0),
         "get_led_type" => (0x11, 0, 0, 0, 0),
         "set_led_type" => (0x12, p(1), p(2), 0, 0),
+        "rainbow" => (0x13, p(1), 0, 0, 0),
+        "rainbow_ring" => (0x14, p(1), 0, 0, 0),
         "raw" => (p(1), p(2), p(3), p(4), p(5)),
         other => {
             eprintln!("unknown command '{}'", other);

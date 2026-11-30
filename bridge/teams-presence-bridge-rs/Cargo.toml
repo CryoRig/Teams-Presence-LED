@@ -1,6 +1,6 @@
 [package]
 name = "teams-presence-bridge-rs"
-version = "0.7.2"
+version = "0.7.4"
 edition = "2024"
 rust-version = "1.99.1"
 authors = ["Sim-Lab"]

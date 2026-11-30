@@ -50,4 +50,4 @@ jobs:
 
       - name: Build firmware
         working-directory: firmware
-        run: pio run
+        run: pio run -e seeed_xiao_esp32s3 -e tpl01_rev_b

@@ -10,8 +10,6 @@ use crate::flasher::{FlashResult, FlashStage};
 
 // Bridge loop retries HID init every 5 s; allow a few attempts after the post-flash reset.
 const RECONNECT_TIMEOUT: Duration = Duration::from_secs(20);
-// Hardware variant byte reported by the firmware VERSION response (protocol.md).
-const HW_VARIANT_XIAO_ESP32S3: u8 = 1;
 
 pub struct UpdateUiState {
     pub show_window: bool,
@@ -123,10 +121,8 @@ pub fn render(
                     });
 
                     if let Some(ref latest) = s.latest_release {
-                        let has_fw_url = match &s.firmware_current {
-                            Some((_, HW_VARIANT_XIAO_ESP32S3)) => latest.firmware_download_url.is_some(),
-                            _ => false,
-                        };
+                        let has_fw_url = s.firmware_current.as_ref()
+                            .is_some_and(|(_, variant)| latest.firmware_url_for(*variant).is_some());
                         if has_fw_url {
                             let latest_installed = s.firmware_current.as_ref()
                                 .is_some_and(|(version, _)| *version == latest.firmware_version);
@@ -144,6 +140,8 @@ pub fn render(
                             } else {
                                 ui.label("Firmware is up to date.");
                             }
+                        } else if let Some((_, variant)) = &s.firmware_current {
+                            ui.label(format!("No {} firmware binary in latest release.", updater::board_name(*variant)));
                         } else {
                             ui.label("No firmware binary in latest release.");
                         }
@@ -281,15 +279,16 @@ fn start_firmware_update(
     let variant = { let s = state.lock_or_recover(); s.firmware_current.as_ref().map(|(_, v)| *v) };
 
     let (firmware_url, sha256sums_url, expected_version) = match (latest_release, variant) {
-        (Some(r), Some(HW_VARIANT_XIAO_ESP32S3)) => (r.firmware_download_url, r.firmware_sha256sums_url, Some(r.firmware_version)),
+        (Some(r), Some(v)) => (r.firmware_url_for(v).map(str::to_owned), r.firmware_sha256sums_url, Some(r.firmware_version)),
         _ => (None, None, None),
     };
 
-    let firmware_url = match firmware_url {
-        Some(url) => url,
-        None => {
+    let (firmware_url, expected_variant) = match (firmware_url, variant) {
+        (Some(url), Some(variant)) => (url, variant),
+        (_, variant) => {
+            let board = variant.map_or("this device", updater::board_name);
             let mut s = state.lock_or_recover();
-            s.error_message = Some("No firmware binary for the XIAO ESP32-S3 found in the latest release.".to_string());
+            s.error_message = Some(format!("No firmware binary for the {board} found in the latest release."));
             return;
         }
     };
@@ -387,7 +386,7 @@ fn start_firmware_update(
         while start.elapsed() < RECONNECT_TIMEOUT {
             let device_status = status.lock_or_recover();
             if device_status.esp_connected && device_status.firmware_version.is_some_and(|(major, minor, patch, variant)| {
-                variant == HW_VARIANT_XIAO_ESP32S3
+                variant == expected_variant
                     && expected_version.as_ref().is_some_and(|version| *version == Version::new(major.into(), minor.into(), patch.into()))
             }) {
                 reconnected = true;

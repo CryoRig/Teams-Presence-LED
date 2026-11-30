@@ -111,9 +111,10 @@ ESP32-S3-MINI-1-N8 board (hardware variant 2), with GPIO4 LED-rail gating, a
 provisional 250 mA FastLED LED budget and the WS2812B-V5 timing profile, which
 also satisfies the selected WS2812B-B-V6 (C52941391). Startup does not transmit LED data until USB is
 configured and the switched rail is enabled. The target compiles but has not
-been validated on a fabricated board. The bridge updater still offers the
-published XIAO image only for variant 1; initial 40 mm programming uses the
-matching image and physical BOOT/RESET recovery. The existing XIAO target and
+been validated on a fabricated board. The bridge updater installs the matching
+release image per hardware variant (`seeed_xiao_esp32s3.bin` for variant 1,
+`tpl01_rev_b.bin` for variant 2); initial 40 mm programming uses the matching
+image and physical BOOT/RESET recovery. The existing XIAO target and
 its 480 mA LED setting remain unchanged.
 
 See [the prototype-order checklist](ORDERING.md) for whole-board USB power,

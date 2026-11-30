@@ -94,12 +94,13 @@ jobs:
 
       - name: Build firmware
         working-directory: firmware
-        run: pio run
+        run: pio run -e seeed_xiao_esp32s3 -e tpl01_rev_b
 
       - name: Prepare firmware artifacts
         working-directory: firmware
         run: |
           cp .pio/build/seeed_xiao_esp32s3/firmware.bin seeed_xiao_esp32s3.bin
+          cp .pio/build/tpl01_rev_b/firmware.bin tpl01_rev_b.bin
 
       # manifest.json lets the bridge compare bridge and firmware versions independently.
       - name: Generate manifest.json
@@ -115,7 +116,7 @@ jobs:
       - name: Upload firmware files to release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload ${{ github.event.release.tag_name }} firmware/seeed_xiao_esp32s3.bin firmware/manifest.json
+        run: gh release upload ${{ github.event.release.tag_name }} firmware/seeed_xiao_esp32s3.bin firmware/tpl01_rev_b.bin firmware/manifest.json
 
   # Hash every uploaded asset into one SHA256SUMS.txt. The bridge updater requires it
   # (refuses unverified firmware); the .txt suffix keeps it openable on Windows.

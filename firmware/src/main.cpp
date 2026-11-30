@@ -30,9 +30,9 @@ class LampWS2812BV5Controller
 
 // --- Firmware Version ---
 #define FW_VERSION_MAJOR 0
-#define FW_VERSION_MINOR 7
-#define FW_VERSION_PATCH 4
-// Hardware variant byte in the VERSION response (protocol.md). 1 = Seeed XIAO ESP32-S3.
+#define FW_VERSION_MINOR 8
+#define FW_VERSION_PATCH 0
+// Hardware variant byte in the VERSION response (protocol.md). 1 = Seeed XIAO ESP32-S3. 2 = TPL01B
 #define HW_VARIANT TPB_HW_VARIANT
 
 // --- Configuration ---

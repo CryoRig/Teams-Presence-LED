@@ -5,6 +5,8 @@
 *-backups/
 fp-info-cache
 outputs/
+*.3mf
+*.stl
 __pycache__/
 *.py[cod]
 .mcp-backups/

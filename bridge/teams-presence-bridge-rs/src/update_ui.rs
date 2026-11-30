@@ -20,6 +20,7 @@ pub struct UpdateUiState {
     pub firmware_update_available: bool,
     pub flash_in_progress: bool,
     pub flash_stage: Option<FlashStage>,
+    pub bridge_update_in_progress: bool,
     pub checking: bool,
     pub error_message: Option<String>,
 }
@@ -35,9 +36,15 @@ impl UpdateUiState {
             firmware_update_available: false,
             flash_in_progress: false,
             flash_stage: None,
+            bridge_update_in_progress: false,
             checking: false,
             error_message: None,
         }
+    }
+
+    /// An update that must not be interrupted by quitting or a second update is running.
+    pub fn busy(&self) -> bool {
+        self.flash_in_progress || self.bridge_update_in_progress
     }
 }
 
@@ -47,6 +54,7 @@ pub fn render(
     status: &Arc<Mutex<AppStatus>>,
     flash_pause_flag: &Arc<AtomicBool>,
     bootloader_trigger: &Arc<AtomicBool>,
+    shutdown_flag: &Arc<AtomicBool>,
     esp_connected: bool,
 ) {
     let mut show_win = {
@@ -60,10 +68,10 @@ pub fn render(
 
     let flash_in_progress = {
         let s = state.lock_or_recover();
-        s.flash_in_progress
+        s.busy()
     };
 
-    // If flash is in progress, do not show the close button, to prevent user from closing during flash
+    // If an update is in progress, do not show the close button, to prevent user from closing during it
     let mut window = egui::Window::new("Software Updates")
         .resizable(false)
         .collapsible(false)
@@ -76,6 +84,7 @@ pub fn render(
     window.show(ctx, |ui| {
         let mut check_now = false;
         let mut flash_now = false;
+        let mut update_bridge_now = false;
 
         {
             let s = state.lock_or_recover();
@@ -98,8 +107,21 @@ pub fn render(
                         ui.label(format!("Latest version: v{}", latest.version));
                         if s.bridge_update_available {
                             ui.add_space(5.0);
-                            if ui.button("Open GitHub Release Page").clicked() {
-                                ui.ctx().open_url(egui::OpenUrl::new_tab(&latest.html_url));
+                            ui.horizontal(|ui| {
+                                if latest.bridge_download_url.is_some()
+                                    && ui.add_enabled(!s.busy(), egui::Button::new("Update && Restart")).clicked()
+                                {
+                                    update_bridge_now = true;
+                                }
+                                if ui.button("Open GitHub Release Page").clicked() {
+                                    ui.ctx().open_url(egui::OpenUrl::new_tab(&latest.html_url));
+                                }
+                            });
+                            if s.bridge_update_in_progress {
+                                ui.horizontal(|ui| {
+                                    ui.spinner();
+                                    ui.label("Downloading and installing the bridge update...");
+                                });
                             }
                         }
                     }
@@ -133,7 +155,7 @@ pub fn render(
                                 ui.add_space(5.0);
                                 ui.horizontal(|ui| {
                                     let label = if latest_installed { "Reinstall Firmware" } else { "Update Firmware" };
-                                    if ui.add_enabled(!s.flash_in_progress, egui::Button::new(label)).clicked() {
+                                    if ui.add_enabled(!s.busy(), egui::Button::new(label)).clicked() {
                                         flash_now = true;
                                     }
                                 });
@@ -190,7 +212,7 @@ pub fn render(
                 ui.add_space(5.0);
 
                 ui.horizontal(|ui| {
-                    if ui.add_enabled(!s.checking && !s.flash_in_progress, egui::Button::new("Check for Updates")).clicked() {
+                    if ui.add_enabled(!s.checking && !s.busy(), egui::Button::new("Check for Updates")).clicked() {
                         check_now = true;
                     }
                     if s.checking {
@@ -203,6 +225,10 @@ pub fn render(
 
         if check_now {
             trigger_update_check(state.clone(), ctx.clone());
+        }
+
+        if update_bridge_now {
+            start_bridge_update(state.clone(), shutdown_flag.clone(), ctx.clone());
         }
 
         if flash_now {
@@ -252,6 +278,50 @@ pub fn trigger_update_check(state: Arc<Mutex<UpdateUiState>>, ctx: egui::Context
     });
 }
 
+fn start_bridge_update(state: Arc<Mutex<UpdateUiState>>, shutdown_flag: Arc<AtomicBool>, ctx: egui::Context) {
+    let (url, sums_url) = {
+        let mut s = state.lock_or_recover();
+        let Some(latest) = s.latest_release.as_ref().filter(|l| l.version > s.bridge_current) else {
+            return;
+        };
+        let Some(url) = latest.bridge_download_url.clone() else {
+            return;
+        };
+        let sums_url = latest.sha256sums_url.clone();
+        s.bridge_update_in_progress = true;
+        s.error_message = None;
+        (url, sums_url)
+    };
+    ctx.request_repaint();
+
+    thread::spawn(move || {
+        let result = std::env::current_exe()
+            .map_err(|e| format!("cannot locate the running executable: {e}"))
+            .and_then(|exe| {
+                let bytes = updater::download_bridge(&url, sums_url.as_deref())
+                    .map_err(|e| format!("download failed: {e}"))?;
+                crate::self_update::install(&exe, &bytes)
+                    .map_err(|e| format!("cannot replace {} ({e}); is the folder writable?", exe.display()))?;
+                Ok(exe)
+            });
+
+        match result {
+            Ok(exe) => {
+                eprintln!("[SelfUpdate] Installed {}; restarting", exe.display());
+                crate::self_update::request_restart(exe);
+                shutdown_flag.store(true, Ordering::Relaxed);
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            Err(msg) => {
+                let mut s = state.lock_or_recover();
+                s.bridge_update_in_progress = false;
+                s.error_message = Some(format!("Bridge update failed: {msg}. You can download it from the release page instead."));
+            }
+        }
+        ctx.request_repaint();
+    });
+}
+
 fn fail_flash(state: &Arc<Mutex<UpdateUiState>>, ctx: &egui::Context, msg: String, fw_path: Option<&std::path::Path>) {
     if let Some(p) = fw_path {
         let _ = std::fs::remove_file(p);
@@ -279,7 +349,7 @@ fn start_firmware_update(
     let variant = { let s = state.lock_or_recover(); s.firmware_current.as_ref().map(|(_, v)| *v) };
 
     let (firmware_url, sha256sums_url, expected_version) = match (latest_release, variant) {
-        (Some(r), Some(v)) => (r.firmware_url_for(v).map(str::to_owned), r.firmware_sha256sums_url, Some(r.firmware_version)),
+        (Some(r), Some(v)) => (r.firmware_url_for(v).map(str::to_owned), r.sha256sums_url, Some(r.firmware_version)),
         _ => (None, None, None),
     };
 

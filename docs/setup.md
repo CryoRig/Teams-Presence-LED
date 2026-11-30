@@ -109,6 +109,10 @@ By default the bridge keeps its settings in `%LOCALAPPDATA%\TeamsPresenceBridge\
 - **Portable mode:** create `config.portable.json` next to the executable (an empty file is filled with defaults). The bridge then uses that file and also locks `.bridge.lock` in the executable folder, which must be writable. Portable and AppData configs are never merged or synced; delete `config.portable.json` to switch back to the AppData config, which is kept.
 - **Fallback:** if `%LOCALAPPDATA%` is unavailable, the bridge logs this and uses `config.json` and `.bridge.lock` next to the executable. In this case it cannot detect another instance that only holds the AppData lock.
 
+### Updating the Bridge
+
+When a newer release exists, **Check for Updates** in the tray menu shows **Update & Restart**. The bridge downloads `TeamsPresenceBridge.exe` from the release, checks it against the release's `SHA256SUMS.txt`, and replaces itself in place: the running file is renamed to `TeamsPresenceBridge.exe.old`, the new build takes its name, and the bridge restarts. The path does not change, so autostart and portable mode keep working, and the next start deletes the `.old` file. The executable folder must be writable; otherwise the update fails with a message and **Open GitHub Release Page** remains available for a manual download. Unsaved settings changes are lost on restart.
+
 If more than one account is signed in to Teams (for example a work tenant plus a personal account), Teams logs a presence line for each of them and a background refresh of the other account can override your real status. Open the settings window and set **Teams Account** to the account the lamp should follow (`presenceCloudContext` in `config.json`, e.g. `https://teams.microsoft.com`). The default `Any` keeps the previous behaviour where the most recent line from any account wins.
 
 ## Verification Checklist

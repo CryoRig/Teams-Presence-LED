@@ -16,6 +16,10 @@ const USER_AGENT: &str = "teams-presence-bridge-rs";
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
 // Every supported board's app partition is below this; anything larger is not our firmware.
 const MAX_FIRMWARE_BYTES: u64 = 4 * 1024 * 1024;
+// Release asset name of the bridge executable (see .github/workflows/release.yml).
+const BRIDGE_ASSET_NAME: &str = "TeamsPresenceBridge.exe";
+// The release exe is a few MB; anything far larger is not ours.
+const MAX_BRIDGE_BYTES: u64 = 64 * 1024 * 1024;
 
 // Hardware variant bytes reported by the firmware VERSION response (protocol.md).
 pub const HW_VARIANT_XIAO_ESP32S3: u8 = 1;
@@ -57,7 +61,9 @@ pub struct ReleaseInfo {
     pub firmware_version: Version,
     /// (hardware variant, download URL) for each firmware image in the release.
     pub firmware_download_urls: Vec<(u8, String)>,
-    pub firmware_sha256sums_url: Option<String>,
+    pub bridge_download_url: Option<String>,
+    /// SHA256SUMS asset covering both the firmware images and the bridge executable.
+    pub sha256sums_url: Option<String>,
     pub html_url: String,
 }
 
@@ -115,17 +121,20 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo, Box<dyn Error>> {
     let version = parse_tag_to_semver(&response.tag_name)?;
 
     let mut firmware_download_urls: Vec<(u8, String)> = Vec::new();
-    let mut firmware_sha256sums_url = None;
+    let mut bridge_download_url = None;
+    let mut sha256sums_url = None;
     let mut manifest_url = None;
 
     for asset in response.assets {
         if let Some(variant) = firmware_asset_variant(&asset.name) {
             firmware_download_urls.push((variant, asset.browser_download_url));
+        } else if asset.name == BRIDGE_ASSET_NAME {
+            bridge_download_url = Some(asset.browser_download_url);
         } else if asset.name.eq_ignore_ascii_case("SHA256SUMS.txt")
             || asset.name.eq_ignore_ascii_case("SHA256SUMS")
             || asset.name.ends_with(".sha256")
         {
-            firmware_sha256sums_url = Some(asset.browser_download_url);
+            sha256sums_url = Some(asset.browser_download_url);
         } else if asset.name == "manifest.json" {
             manifest_url = Some(asset.browser_download_url);
         }
@@ -146,7 +155,8 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo, Box<dyn Error>> {
         version: br_ver,
         firmware_version: fw_ver,
         firmware_download_urls,
-        firmware_sha256sums_url,
+        bridge_download_url,
+        sha256sums_url,
         html_url: response.html_url,
     })
 }
@@ -190,6 +200,13 @@ fn verify_firmware_magic(bytes: &[u8]) -> Result<(), Box<dyn Error>> {
     Ok(())
 }
 
+fn verify_exe_magic(bytes: &[u8]) -> Result<(), Box<dyn Error>> {
+    if !bytes.starts_with(b"MZ") {
+        return Err("Downloaded bridge does not look like a Windows executable (missing MZ header)".into());
+    }
+    Ok(())
+}
+
 fn sha256_hex(bytes: &[u8]) -> String {
     use std::fmt::Write as _;
 
@@ -210,8 +227,8 @@ fn expected_hash_for(checksums: &str, asset_name: &str) -> Option<String> {
     })
 }
 
-fn verify_firmware_sha256(
-    firmware_url: &str,
+fn verify_sha256(
+    asset_url: &str,
     sha256sums_url: &str,
     bytes: &[u8],
 ) -> Result<(), Box<dyn Error>> {
@@ -221,7 +238,7 @@ fn verify_firmware_sha256(
         .into_body()
         .read_to_string()?;
 
-    let asset_name = asset_name_from_url(firmware_url)?;
+    let asset_name = asset_name_from_url(asset_url)?;
     let expected_hash = expected_hash_for(&checksums, &asset_name)
         .ok_or_else(|| format!("No SHA256 entry found for '{}' in SHA256SUMS", asset_name))?;
 
@@ -238,7 +255,7 @@ fn verify_firmware_sha256(
     Ok(())
 }
 
-pub fn download_firmware(url: &str, sha256sums_url: Option<&str>) -> Result<PathBuf, Box<dyn Error>> {
+fn download_bounded(url: &str, max_bytes: u64) -> Result<Vec<u8>, Box<dyn Error>> {
     let response = build_agent()
         .get(url)
         .call()?;
@@ -247,16 +264,30 @@ pub fn download_firmware(url: &str, sha256sums_url: Option<&str>) -> Result<Path
     response
         .into_body()
         .as_reader()
-        .take(MAX_FIRMWARE_BYTES + 1)
+        .take(max_bytes + 1)
         .read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > MAX_FIRMWARE_BYTES {
-        return Err(format!("Firmware download exceeds {} bytes; refusing to flash it", MAX_FIRMWARE_BYTES).into());
+    if bytes.len() as u64 > max_bytes {
+        return Err(format!("Download exceeds {} bytes; refusing it", max_bytes).into());
     }
+    Ok(bytes)
+}
+
+/// Downloads the bridge executable and verifies it against the release SHA256SUMS.
+pub fn download_bridge(url: &str, sha256sums_url: Option<&str>) -> Result<Vec<u8>, Box<dyn Error>> {
+    let bytes = download_bounded(url, MAX_BRIDGE_BYTES)?;
+    verify_exe_magic(&bytes)?;
+    let sums_url = sha256sums_url.ok_or("Release is missing SHA256SUMS asset; refusing unverified bridge download")?;
+    verify_sha256(url, sums_url, &bytes)?;
+    Ok(bytes)
+}
+
+pub fn download_firmware(url: &str, sha256sums_url: Option<&str>) -> Result<PathBuf, Box<dyn Error>> {
+    let bytes = download_bounded(url, MAX_FIRMWARE_BYTES)?;
 
     verify_firmware_magic(&bytes)?;
 
     let sums_url = sha256sums_url.ok_or("Release is missing SHA256SUMS asset; refusing unverified firmware download")?;
-    verify_firmware_sha256(url, sums_url, &bytes)?;
+    verify_sha256(url, sums_url, &bytes)?;
 
     let mut tmp = Builder::new()
         .prefix("teams_presence_fw_")
@@ -308,7 +339,8 @@ mod tests {
             version: Version::new(1, 0, 0),
             firmware_version: Version::new(1, 0, 0),
             firmware_download_urls: vec![(HW_VARIANT_TPL01_REV_B, "tpl".into())],
-            firmware_sha256sums_url: None,
+            bridge_download_url: None,
+            sha256sums_url: None,
             html_url: String::new(),
         };
         assert_eq!(release.firmware_url_for(HW_VARIANT_TPL01_REV_B), Some("tpl"));
@@ -320,6 +352,13 @@ mod tests {
         assert!(verify_firmware_magic(&[0xE9, 0x00]).is_ok());
         assert!(verify_firmware_magic(&[0x00, 0xE9]).is_err());
         assert!(verify_firmware_magic(&[]).is_err());
+    }
+
+    #[test]
+    fn bridge_download_requires_pe_header() {
+        assert!(verify_exe_magic(b"MZ\x90\x00").is_ok());
+        assert!(verify_exe_magic(&[0xE9, 0x00]).is_err());
+        assert!(verify_exe_magic(&[]).is_err());
     }
 
     #[test]

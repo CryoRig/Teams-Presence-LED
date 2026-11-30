@@ -9,6 +9,7 @@ mod ui;
 mod updater;
 mod flasher;
 mod update_ui;
+mod self_update;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -21,6 +22,9 @@ use eframe::egui;
 
 // HID open/reconnect attempts are spaced out; the USB enumeration itself is cheap but noisy.
 const HID_RETRY_INTERVAL: Duration = Duration::from_secs(5);
+
+// After a self-update the previous instance may still be shutting down and holding its locks.
+const POST_UPDATE_LOCK_WAIT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Default, PartialEq, Debug)]
 pub struct AppStatus {
@@ -44,8 +48,18 @@ impl<T> LockOrRecover<T> for Mutex<T> {
 }
 
 fn main() -> eframe::Result<()> {
+    let post_update = std::env::args().any(|a| a == self_update::POST_UPDATE_ARG);
+    let lock_deadline = Instant::now() + if post_update { POST_UPDATE_LOCK_WAIT } else { Duration::ZERO };
     // Held for the whole process; dropping it releases the single-instance locks.
-    let storage = match storage::resolve(&storage::exe_dir(), storage::appdata_dir().as_deref()) {
+    let storage = loop {
+        match storage::resolve(&storage::exe_dir(), storage::appdata_dir().as_deref()) {
+            Err(storage::StorageError::AlreadyRunning { .. }) if Instant::now() < lock_deadline => {
+                thread::sleep(Duration::from_millis(250));
+            }
+            result => break result,
+        }
+    };
+    let storage = match storage {
         Ok(s) => s,
         Err(e @ storage::StorageError::AlreadyRunning { .. }) => {
             eprintln!("[Bridge] Another instance of Teams Presence Bridge is ALREADY running in the background/system tray! ({})", e);
@@ -63,6 +77,9 @@ fn main() -> eframe::Result<()> {
         storage.config_path.display(),
         storage.migration
     );
+    if let Ok(exe) = std::env::current_exe() {
+        thread::spawn(move || self_update::cleanup_leftovers(&exe));
+    }
     let config_path = storage.config_path.clone();
     let config = config::load_or_init(&config_path);
 
@@ -187,6 +204,9 @@ fn main() -> eframe::Result<()> {
     if bridge_thread.join().is_err() {
         eprintln!("[Bridge] Bridge thread panicked during shutdown");
     }
+    // The updated exe must find the single-instance locks free.
+    drop(storage);
+    self_update::restart_if_requested();
     ui_result
 }
 

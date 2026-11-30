@@ -3,6 +3,7 @@
 mod autostart;
 mod config;
 mod hid;
+mod storage;
 mod teams;
 mod ui;
 mod updater;
@@ -11,11 +12,9 @@ mod update_ui;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
-use std::path::PathBuf;
-use config::{load_config, Config};
+use config::Config;
 use hid::HidManager;
 use teams::TeamsClient;
 use eframe::egui;
@@ -45,66 +44,27 @@ impl<T> LockOrRecover<T> for Mutex<T> {
 }
 
 fn main() -> eframe::Result<()> {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."));
-    let lock_path = exe_dir.join(".bridge.lock");
-    let mut open_opts = fs::OpenOptions::new();
-    open_opts.write(true).create(true);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        open_opts.share_mode(0); // Exclusive lock on Windows
-    }
-
-    let _single_instance_lock = match open_opts.open(&lock_path) {
-        Ok(f) => f,
-        // ERROR_SHARING_VIOLATION: another instance holds the exclusive handle.
-        Err(e) if e.raw_os_error() == Some(32) => {
+    // Held for the whole process; dropping it releases the single-instance locks.
+    let storage = match storage::resolve(&storage::exe_dir(), storage::appdata_dir().as_deref()) {
+        Ok(s) => s,
+        Err(e @ storage::StorageError::AlreadyRunning { .. }) => {
             eprintln!("[Bridge] Another instance of Teams Presence Bridge is ALREADY running in the background/system tray! ({})", e);
             eprintln!("[Bridge] To reopen the settings window, click the Teams icon in your Windows System Tray (bottom right near clock).");
             return Ok(());
         }
         Err(e) => {
-            // Lock and config.json live next to the exe, so an unwritable install dir blocks startup.
-            eprintln!(
-                "[Bridge] Cannot create lock file {} ({}). The bridge must run from a writable folder.",
-                lock_path.to_string_lossy(),
-                e
-            );
+            eprintln!("[Bridge] {}. Cannot start without a writable lock location.", e);
             return Ok(());
         }
     };
-
-    let config_path = exe_dir.join("config.json");
-    let config_path_str = config_path.to_string_lossy().to_string();
-
-    let config = if !config_path.exists() {
-        let default_config = Config::default();
-        if let Err(e) = config::save_config(&config_path_str, &default_config) {
-            eprintln!("Failed to create default config at {}: {}", config_path_str, e);
-        }
-        default_config
-    } else {
-        match load_config(&config_path_str) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("Failed to parse config from {}: {}", config_path_str, e);
-                let backup_path = exe_dir.join("config.json.bak");
-                match fs::rename(&config_path, &backup_path) {
-                    Ok(_) => eprintln!("Backed up invalid config to {}", backup_path.to_string_lossy()),
-                    Err(rename_err) => eprintln!("Failed to back up invalid config to {}: {}", backup_path.to_string_lossy(), rename_err),
-                }
-
-                let default_config = Config::default();
-                if let Err(save_err) = config::save_config(&config_path_str, &default_config) {
-                    eprintln!("Failed to write default config after parse error: {}", save_err);
-                }
-                default_config
-            }
-        }
-    };
+    eprintln!(
+        "[Bridge] Storage: {:?} mode, config {} (migration: {:?})",
+        storage.mode,
+        storage.config_path.display(),
+        storage.migration
+    );
+    let config_path = storage.config_path.clone();
+    let config = config::load_or_init(&config_path);
 
     let shared_config = Arc::new(Mutex::new(config));
     let background_config = shared_config.clone();
@@ -213,7 +173,7 @@ fn main() -> eframe::Result<()> {
                 shared_config,
                 app_calibration,
                 app_status,
-                config_path_str,
+                config_path,
                 app_shutdown,
                 app_flash_pause,
                 app_bootloader_trigger,
@@ -240,6 +200,21 @@ pub fn create_dummy_icon() -> tray_icon::Icon {
     tray_icon::Icon::from_rgba(rgba, width, height).unwrap()
 }
 
+fn presence_command(
+    config: &Config,
+    presence: &str,
+    firmware_version: Option<(u8, u8, u8, u8)>,
+) -> Option<((u8, u8, u8, u8), bool)> {
+    let command = config.presence_map.get(presence).or_else(|| config.presence_map.get("Unknown"))?;
+    let unsupported_rainbow = !command.command.supported_by_firmware(firmware_version);
+    let params = if unsupported_rainbow {
+        (config::LedMode::Off.command_id(), 0, 0, 0)
+    } else {
+        command.to_hid_params()
+    };
+    Some((params, unsupported_rainbow))
+}
+
 fn run_bridge_loop(
     config: Arc<Mutex<Config>>,
     status: Arc<Mutex<AppStatus>>,
@@ -254,6 +229,7 @@ fn run_bridge_loop(
     let mut teams_client = TeamsClient::new();
     
     let mut previous_presence: Option<String> = None;
+    let mut last_sent_presence_command: Option<(u8, u8, u8, u8)> = None;
     let mut last_ping_time = Instant::now();
     let mut last_poll_time = Instant::now();
     let mut last_sent_brightness: Option<u8> = None; // Track to detect live slider changes
@@ -318,6 +294,7 @@ fn run_bridge_loop(
                 std::thread::sleep(std::time::Duration::from_millis(10));
                 
                 previous_presence = None; // Force re-send of presence color
+                last_sent_presence_command = None;
             }
         }
 
@@ -360,35 +337,42 @@ fn run_bridge_loop(
                         && let Some(ver) = h.query_firmware_version() {
                             eprintln!("[Bridge] Queried firmware version: v{}.{}.{} (variant: {})", ver.0, ver.1, ver.2, ver.3);
                             status.lock_or_recover().firmware_version = Some(ver);
+                            if let Some(ctx) = ctx.lock_or_recover().as_ref() {
+                                ctx.request_repaint();
+                            }
                         }
                 }
 
             let presence = teams_client.get_presence();
             teams_parsing = teams_client.has_valid_log();
-            if presence != previous_presence {
-                if let Some(p) = &presence {
-                    let presence_map = config.lock_or_recover().presence_map.clone();
+            if let Some(p) = &presence {
+                if presence != previous_presence {
                     eprintln!("[Bridge] Presence changed to: {}", p);
-                    let cmd_params = if let Some(c) = presence_map.get(p) {
-                        eprintln!("[Bridge] Found mapped color for {}: {:?}", p, c);
-                        Some(c.to_hid_params())
-                    } else if let Some(unknown) = presence_map.get("Unknown") {
-                        eprintln!("[Bridge] Unknown presence '{}' not in presence_map, using 'Unknown' mapping", p);
-                        Some(unknown.to_hid_params())
-                    } else {
-                        eprintln!("[Bridge] Unknown presence '{}' and no 'Unknown' mapping found; leaving LEDs unchanged", p);
-                        None
-                    };
-                    if let (Some(h), Some(cmd_params)) = (hid_manager.as_mut(), cmd_params) {
-                        eprintln!("[Bridge] Sending HID Color Command -> CMD: {}, R: {}, G: {}, B: {}", cmd_params.0, cmd_params.1, cmd_params.2, cmd_params.3);
-                        h.send_color_command(cmd_params.0, cmd_params.1, cmd_params.2, cmd_params.3);
-                        last_ping_time = Instant::now(); // Presence command proves host is alive
-                    }
-                } else {
-                    eprintln!("[Bridge] Presence changed to: None (Teams not running or no status detected)");
                 }
-                previous_presence = presence.clone();
+                let version = status.lock_or_recover().firmware_version;
+                let command = presence_command(&config.lock_or_recover(), p, version);
+                if let (Some(h), Some((cmd_params, unsupported_rainbow))) = (hid_manager.as_mut(), command)
+                    && h.is_connected()
+                    && (presence != previous_presence || last_sent_presence_command != Some(cmd_params))
+                {
+                    if unsupported_rainbow {
+                        eprintln!("[Bridge] Selected rainbow mode requires newer firmware; turning LEDs off until firmware support is verified");
+                    } else {
+                        eprintln!("[Bridge] Sending HID presence command: {:?}", cmd_params);
+                    }
+                    h.send_color_command(cmd_params.0, cmd_params.1, cmd_params.2, cmd_params.3);
+                    last_ping_time = Instant::now(); // Presence command proves host is alive
+                    if h.is_connected() {
+                        last_sent_presence_command = Some(cmd_params);
+                    }
+                } else if command.is_none() && presence != previous_presence {
+                    eprintln!("[Bridge] Unknown presence '{}' and no 'Unknown' mapping found; leaving LEDs unchanged", p);
+                }
+            } else if presence != previous_presence {
+                eprintln!("[Bridge] Presence changed to: None (Teams not running or no status detected)");
             }
+
+            previous_presence = presence;
         }
 
         // 2. Fast tick updates: Live brightness update from UI
@@ -538,5 +522,46 @@ fn run_bridge_loop(
             }
 
         thread::sleep(Duration::from_millis(100));
+    }
+}
+
+#[cfg(test)]
+mod presence_tests {
+    use super::*;
+
+    #[test]
+    fn rainbow_mapping_checks_firmware_and_reflects_saved_speed() {
+        let mut config = Config::default();
+        let command = config.presence_map.get_mut("Available").unwrap();
+        command.command = config::LedMode::Rainbow;
+        command.rainbow_speed = 1;
+        assert_eq!(presence_command(&config, "Available", None), Some(((0x02, 0, 0, 0), true)));
+        assert_eq!(presence_command(&config, "Available", Some((0, 7, 2, 1))), Some(((0x02, 0, 0, 0), true)));
+        assert_eq!(presence_command(&config, "Available", Some((0, 7, 3, 1))), Some(((0x13, 1, 0, 0), false)));
+        config.presence_map.get_mut("Available").unwrap().rainbow_speed = 100;
+        assert_eq!(presence_command(&config, "Available", Some((0, 8, 0, 2))), Some(((0x13, 100, 0, 0), false)));
+    }
+
+    #[test]
+    fn unknown_presence_uses_its_mapping_and_other_modes_work_on_old_firmware() {
+        let mut config = Config::default();
+        let unknown = config.presence_map.get_mut("Unknown").unwrap();
+        unknown.command = config::LedMode::Rainbow;
+        unknown.rainbow_speed = 42;
+        assert_eq!(presence_command(&config, "Unrecognized", Some((0, 7, 3, 1))), Some(((0x13, 42, 0, 0), false)));
+        assert_eq!(presence_command(&config, "Busy", Some((0, 7, 2, 1))), Some(((0x03, 200, 0, 0), false)));
+    }
+
+    #[test]
+    fn rainbow_ring_requires_its_own_firmware_version() {
+        let mut config = Config::default();
+        let command = config.presence_map.get_mut("Busy").unwrap();
+        command.command = config::LedMode::RainbowRing;
+        command.rainbow_speed = 75;
+        assert_eq!(presence_command(&config, "Busy", None), Some(((0x02, 0, 0, 0), true)));
+        assert_eq!(presence_command(&config, "Busy", Some((0, 7, 3, 2))), Some(((0x02, 0, 0, 0), true)));
+        assert_eq!(presence_command(&config, "Busy", Some((0, 7, 4, 2))), Some(((0x14, 75, 0, 0), false)));
+        config.presence_map.get_mut("Busy").unwrap().command = config::LedMode::Rainbow;
+        assert_eq!(presence_command(&config, "Busy", Some((0, 7, 3, 2))), Some(((0x13, 75, 0, 0), false)));
     }
 }

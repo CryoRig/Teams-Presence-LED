@@ -26,6 +26,8 @@ enum Command : uint8_t {
     CMD_SET_LED_COUNT       = 0x10,
     CMD_GET_LED_TYPE        = 0x11,
     CMD_SET_LED_TYPE        = 0x12,
+    CMD_RAINBOW             = 0x13,
+    CMD_RAINBOW_RING        = 0x14,
 };
 
 // Device -> host status byte (first payload byte of an input report).

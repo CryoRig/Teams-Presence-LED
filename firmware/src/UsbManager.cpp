@@ -1,4 +1,8 @@
 #include "UsbManager.h"
+#include "HardwareConfig.h"
+#if TPB_LED_POWER_PIN >= 0
+#include "tusb.h"
+#endif
 
 UsbManager* UsbManager::instance = nullptr;
 
@@ -46,7 +50,19 @@ void UsbManager::begin(UsbCommandCallback callback) {
     USB.manufacturerName(USB_MANUFACTURER);
     USB.VID(TPB_USB_VID);
     USB.PID(TPB_USB_PID);
+#if TPB_LED_POWER_PIN >= 0
+    USB.usbPower(500);
+    USB.usbAttributes(0x80);
+#endif
     USB.begin();
+}
+
+bool UsbManager::ledPowerAllowed() const {
+#if TPB_LED_POWER_PIN >= 0
+    return tud_mounted() && !tud_suspended();
+#else
+    return true;
+#endif
 }
 
 void UsbManager::sendVersion(uint8_t major, uint8_t minor, uint8_t patch, uint8_t variant) {

@@ -15,7 +15,7 @@ pub struct TeamsBridgeApp {
     esp_status_item: tray_icon::menu::MenuItem,
     teams_status_item: tray_icon::menu::MenuItem,
     update_item: tray_icon::menu::MenuItem,
-    config_path: String,
+    config_path: std::path::PathBuf,
     shutdown_flag: Arc<std::sync::atomic::AtomicBool>,
     autostart_enabled: bool,
     flash_pause_flag: Arc<std::sync::atomic::AtomicBool>,
@@ -32,7 +32,7 @@ impl TeamsBridgeApp {
         config: Arc<Mutex<Config>>,
         calibration: Arc<Mutex<crate::hid::CalibrationState>>,
         status: Arc<Mutex<crate::AppStatus>>,
-        config_path: String,
+        config_path: std::path::PathBuf,
         shutdown_flag: Arc<std::sync::atomic::AtomicBool>,
         flash_pause_flag: Arc<std::sync::atomic::AtomicBool>,
         bootloader_trigger: Arc<std::sync::atomic::AtomicBool>,
@@ -412,28 +412,16 @@ impl eframe::App for TeamsBridgeApp {
                 ui.add_space(20.0);
                 ui.heading("Presence Mapping");
                 ui.add_space(10.0);
+                for mode in [crate::config::LedMode::Rainbow, crate::config::LedMode::RainbowRing] {
+                    if self.local_config.presence_map.values().any(|cmd| cmd.command == mode)
+                        && !mode.supported_by_firmware(current_status.firmware_version)
+                        && let Some((major, minor, patch)) = mode.required_firmware() {
+                            let message = format!("{} requires firmware {}.{}.{} or newer. The lamp stays off for this mode until support is verified.", mode.label(), major, minor, patch);
+                            ui.colored_label(egui::Color32::from_rgb(255, 165, 0), message);
+                    }
+                }
                 
-                // Sort keys to maintain stable order
-                let mut keys: Vec<String> = self.local_config.presence_map.keys().cloned().collect();
-                keys.sort();
-
-                egui::Grid::new("presence_mapping_grid")
-                    .num_columns(2)
-                    .spacing([20.0, 10.0])
-                    .min_col_width(120.0)
-                    .show(ui, |ui| {
-                        for key in keys {
-                            ui.label(format!("{}:", key));
-                            if let Some(cmd) = self.local_config.presence_map.get_mut(&key) {
-                                ui.horizontal(|ui| {
-                                    if render_color_command(ui, cmd, &key) {
-                                        self.config_dirty = true;
-                                    }
-                                });
-                            }
-                            ui.end_row();
-                        }
-                    });
+                self.config_dirty |= render_presence_mapping(ui, &mut self.local_config.presence_map).inner;
 
                 ui.add_space(20.0);
                 let save_label = if self.config_dirty {
@@ -488,6 +476,32 @@ impl eframe::App for TeamsBridgeApp {
     }
 }
 
+fn render_presence_mapping(
+    ui: &mut egui::Ui,
+    presence_map: &mut std::collections::HashMap<String, ColorCommand>,
+) -> egui::InnerResponse<bool> {
+    let mut keys: Vec<String> = presence_map.keys().cloned().collect();
+    keys.sort();
+
+    egui::Grid::new("presence_mapping_grid")
+        .num_columns(2)
+        .spacing([8.0, 10.0])
+        .min_col_width(0.0)
+        .show(ui, |ui| {
+            let mut changed = false;
+            for key in keys {
+                ui.label(format!("{}:", key));
+                if let Some(cmd) = presence_map.get_mut(&key) {
+                    ui.horizontal(|ui| {
+                        changed |= render_color_command(ui, cmd, &key);
+                    });
+                }
+                ui.end_row();
+            }
+            changed
+        })
+}
+
 fn render_color_command(ui: &mut egui::Ui, cmd: &mut ColorCommand, id_salt: &str) -> bool {
     let mut changed = false;
 
@@ -499,11 +513,69 @@ fn render_color_command(ui: &mut egui::Ui, cmd: &mut ColorCommand, id_salt: &str
             }
         });
 
-    let mut color = [cmd.r, cmd.g, cmd.b];
-    changed |= ui.color_edit_button_srgb(&mut color).changed();
-    cmd.r = color[0];
-    cmd.g = color[1];
-    cmd.b = color[2];
+    if cmd.command.is_rainbow() {
+        let label_width = ui.painter().layout_no_wrap(
+            "Speed".to_string(), egui::TextStyle::Body.resolve(ui.style()), ui.visuals().text_color()
+        ).size().x;
+        let remaining = ui.clip_rect().right() - ui.next_widget_position().x;
+        let trailing_width = ui.spacing().interact_size.x + label_width + 2.0 * ui.spacing().item_spacing.x;
+        ui.spacing_mut().slider_width = (remaining - trailing_width).clamp(20.0, 55.0);
+        changed |= ui.add(
+            egui::Slider::new(&mut cmd.rainbow_speed, crate::config::MIN_RAINBOW_SPEED..=crate::config::MAX_RAINBOW_SPEED)
+                .text("Speed")
+        ).on_hover_text("Rainbow color speed").changed();
+    } else {
+        let mut color = [cmd.r, cmd.g, cmd.b];
+        changed |= ui.color_edit_button_srgb(&mut color).changed();
+        cmd.r = color[0];
+        cmd.g = color[1];
+        cmd.b = color[2];
+    }
 
     changed
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mapping_size(mut config: Config) -> egui::Vec2 {
+        let ctx = egui::Context::default();
+        let mut size = egui::Vec2::ZERO;
+        let mut edges = (0.0, 0.0);
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(360.0, 300.0))),
+                ..Default::default()
+            };
+            let output = ctx.run_ui(input, |ui| {
+                egui::CentralPanel::default().show(ui, |ui| {
+                    egui::ScrollArea::vertical().auto_shrink([false, false])
+                        .scroll_bar_visibility(egui::scroll_area::ScrollBarVisibility::AlwaysVisible)
+                        .show(ui, |ui| {
+                            let grid = render_presence_mapping(ui, &mut config.presence_map);
+                            edges = (grid.response.rect.right(), ui.clip_rect().right());
+                            size = grid.response.rect.size();
+                        });
+                });
+            });
+            output.drop_without_applying_deltas();
+        }
+        assert!(edges.0 <= edges.1, "mapping right edge {} exceeds clip edge {}", edges.0, edges.1);
+        size
+    }
+
+    #[test]
+    fn rainbow_controls_fit_on_same_line_at_minimum_width() {
+        let config = Config::default();
+        let solid_size = mapping_size(config.clone());
+        for mode in [crate::config::LedMode::Rainbow, crate::config::LedMode::RainbowRing] {
+            let mut rainbow_config = config.clone();
+            let rainbow = rainbow_config.presence_map.get_mut("Available").unwrap();
+            rainbow.command = mode;
+            rainbow.rainbow_speed = 100;
+            let rainbow_size = mapping_size(rainbow_config);
+            assert_eq!(rainbow_size.y, solid_size.y, "{mode:?}");
+        }
+    }
 }

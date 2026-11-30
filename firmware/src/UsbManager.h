@@ -52,6 +52,8 @@ public:
     // Dispatch queued commands to the callback; call from loop()
     void loop();
 
+    bool ledPowerAllowed() const;
+
     // Commands dropped because the queue was full since the last call; resets the counter.
     uint8_t takeDroppedCommandCount();
 

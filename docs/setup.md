@@ -101,6 +101,14 @@ The binary will be generated at `bridge/teams-presence-bridge-rs/target/release/
 
 The bridge automatically detects and connects to the ESP32-S3 via USB HID (VID: `0x1209`, PID: `0x0005`). It reads settings and presence-to-command mappings from `config.json` (such as colors, animations, brightness, poll interval, and transition durations) and displays a Windows system tray icon with an `egui` settings window.
 
+### Settings Location and Portable Mode
+
+By default the bridge keeps its settings in `%LOCALAPPDATA%\TeamsPresenceBridge\config.json` and its single-instance lock in `%LOCALAPPDATA%\TeamsPresenceBridge\.bridge.lock`, so the executable can live in a read-only folder. Only one bridge runs per user, regardless of where the executable is.
+
+- **Migration:** if no AppData config exists yet but a `config.json` sits next to the executable (older versions), it is copied to AppData, verified byte-for-byte, parsed, and only then deleted. An existing AppData config is never overwritten. If the copy or parse fails, the old file is left in place, used for that run, and migration is retried on the next launch. A file that cannot be parsed is handled like any invalid config: it is renamed to `config.json.bak` and defaults are written. If the old file cannot be deleted after a successful copy, AppData stays authoritative and the deletion is retried on later launches, only while both files are still identical.
+- **Portable mode:** create `config.portable.json` next to the executable (an empty file is filled with defaults). The bridge then uses that file and also locks `.bridge.lock` in the executable folder, which must be writable. Portable and AppData configs are never merged or synced; delete `config.portable.json` to switch back to the AppData config, which is kept.
+- **Fallback:** if `%LOCALAPPDATA%` is unavailable, the bridge logs this and uses `config.json` and `.bridge.lock` next to the executable. In this case it cannot detect another instance that only holds the AppData lock.
+
 If more than one account is signed in to Teams (for example a work tenant plus a personal account), Teams logs a presence line for each of them and a background refresh of the other account can override your real status. Open the settings window and set **Teams Account** to the account the lamp should follow (`presenceCloudContext` in `config.json`, e.g. `https://teams.microsoft.com`). The default `Any` keeps the previous behaviour where the most recent line from any account wins.
 
 ## Verification Checklist

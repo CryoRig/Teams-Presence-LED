@@ -124,7 +124,7 @@ impl ColorCommand {
 
 // Methods brightness_command and transition_command were removed as they are unused
 
-pub fn load_config(path: &str) -> Result<Config, Box<dyn std::error::Error>> {
+pub fn load_config(path: &Path) -> Result<Config, Box<dyn std::error::Error>> {
     let contents = fs::read_to_string(path)?;
     let mut config: Config = serde_json::from_str(&contents)?;
     let default = Config::default();
@@ -135,13 +135,41 @@ pub fn load_config(path: &str) -> Result<Config, Box<dyn std::error::Error>> {
     Ok(config)
 }
 
+/// Loads `path`, writing defaults when it is missing or empty. An unparsable file is renamed to
+/// `<name>.bak` (never deleted) before defaults are written.
+pub fn load_or_init(path: &Path) -> Config {
+    let is_empty = fs::metadata(path).map(|m| m.len() == 0).unwrap_or(false);
+    if !path.exists() || is_empty {
+        let default_config = Config::default();
+        if let Err(e) = save_config(path, &default_config) {
+            eprintln!("Failed to create default config at {}: {}", path.display(), e);
+        }
+        return default_config;
+    }
+    match load_config(path) {
+        Ok(c) => c,
+        Err(e) => {
+            eprintln!("Failed to parse config from {}: {}", path.display(), e);
+            let backup_path = path.with_extension("json.bak");
+            match fs::rename(path, &backup_path) {
+                Ok(_) => eprintln!("Backed up invalid config to {}", backup_path.display()),
+                Err(rename_err) => eprintln!("Failed to back up invalid config to {}: {}", backup_path.display(), rename_err),
+            }
+            let default_config = Config::default();
+            if let Err(save_err) = save_config(path, &default_config) {
+                eprintln!("Failed to write default config after parse error: {}", save_err);
+            }
+            default_config
+        }
+    }
+}
+
 /// Writes to a sibling temp file and renames over the target so a crash never leaves a truncated config.
-pub fn save_config(path: &str, config: &Config) -> Result<(), Box<dyn std::error::Error>> {
+pub fn save_config(path: &Path, config: &Config) -> Result<(), Box<dyn std::error::Error>> {
     let json = serde_json::to_string_pretty(config)?;
-    let target = Path::new(path);
-    let tmp = target.with_extension("json.tmp");
+    let tmp = path.with_extension("json.tmp");
     fs::write(&tmp, json)?;
-    if let Err(e) = fs::rename(&tmp, target) {
+    if let Err(e) = fs::rename(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(e.into());
     }
@@ -182,7 +210,7 @@ mod tests {
         }"#;
         fs::write(&path, partial_json).unwrap();
 
-        let loaded = load_config(path.to_str().unwrap()).unwrap();
+        let loaded = load_config(&path).unwrap();
         assert!(loaded.presence_map.contains_key("AvailableIdle"));
         assert!(loaded.presence_map.contains_key("BusyIdle"));
         assert_eq!(loaded.presence_map.get("Available").unwrap().command, LedMode::Solid);
@@ -195,7 +223,7 @@ mod tests {
         // Legacy "watchdog" key must be ignored, not rejected.
         fs::write(&path, r#"{ "pingIntervalMs": 0, "pollIntervalMs": 999999, "watchdog": { "command": "BREATHE_SLOW", "r": 255, "g": 255, "b": 255 } }"#).unwrap();
 
-        let loaded = load_config(path.to_str().unwrap()).unwrap();
+        let loaded = load_config(&path).unwrap();
         assert_eq!(loaded.ping_interval_ms, MIN_PING_INTERVAL_MS);
         assert_eq!(loaded.poll_interval_ms, MAX_POLL_INTERVAL_MS);
         assert!(loaded.presence_map.contains_key("Offline"));
@@ -206,7 +234,7 @@ mod tests {
         let temp_dir = tempfile::tempdir().unwrap();
         let path = temp_dir.path().join("typo_config.json");
         fs::write(&path, r#"{ "presenceMap": { "Busy": { "command": "BRETHE", "r": 1, "g": 2, "b": 3 } } }"#).unwrap();
-        assert!(load_config(path.to_str().unwrap()).is_err());
+        assert!(load_config(&path).is_err());
     }
 
     #[test]
@@ -224,9 +252,19 @@ mod tests {
     fn test_save_config_is_atomic_and_leaves_no_temp_file() {
         let temp_dir = tempfile::tempdir().unwrap();
         let path = temp_dir.path().join("config.json");
-        save_config(path.to_str().unwrap(), &Config::default()).unwrap();
+        save_config(&path, &Config::default()).unwrap();
         assert!(path.exists());
         assert!(!temp_dir.path().join("config.json.tmp").exists());
-        load_config(path.to_str().unwrap()).unwrap();
+        load_config(&path).unwrap();
+    }
+
+    #[test]
+    fn test_load_or_init_backs_up_invalid_config() {
+        let temp_dir = tempfile::tempdir().unwrap();
+        let path = temp_dir.path().join("config.portable.json");
+        fs::write(&path, "{ broken").unwrap();
+        load_or_init(&path);
+        assert_eq!(fs::read_to_string(temp_dir.path().join("config.portable.json.bak")).unwrap(), "{ broken");
+        load_config(&path).unwrap();
     }
 }

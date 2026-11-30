@@ -3,6 +3,7 @@
 mod autostart;
 mod config;
 mod hid;
+mod storage;
 mod teams;
 mod ui;
 mod updater;
@@ -11,11 +12,9 @@ mod update_ui;
 
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::fs;
 use std::thread;
 use std::time::{Duration, Instant};
-use std::path::PathBuf;
-use config::{load_config, Config};
+use config::Config;
 use hid::HidManager;
 use teams::TeamsClient;
 use eframe::egui;
@@ -45,66 +44,27 @@ impl<T> LockOrRecover<T> for Mutex<T> {
 }
 
 fn main() -> eframe::Result<()> {
-    let exe_dir = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
-        .unwrap_or_else(|| PathBuf::from("."));
-    let lock_path = exe_dir.join(".bridge.lock");
-    let mut open_opts = fs::OpenOptions::new();
-    open_opts.write(true).create(true);
-    #[cfg(target_os = "windows")]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        open_opts.share_mode(0); // Exclusive lock on Windows
-    }
-
-    let _single_instance_lock = match open_opts.open(&lock_path) {
-        Ok(f) => f,
-        // ERROR_SHARING_VIOLATION: another instance holds the exclusive handle.
-        Err(e) if e.raw_os_error() == Some(32) => {
+    // Held for the whole process; dropping it releases the single-instance locks.
+    let storage = match storage::resolve(&storage::exe_dir(), storage::appdata_dir().as_deref()) {
+        Ok(s) => s,
+        Err(e @ storage::StorageError::AlreadyRunning { .. }) => {
             eprintln!("[Bridge] Another instance of Teams Presence Bridge is ALREADY running in the background/system tray! ({})", e);
             eprintln!("[Bridge] To reopen the settings window, click the Teams icon in your Windows System Tray (bottom right near clock).");
             return Ok(());
         }
         Err(e) => {
-            // Lock and config.json live next to the exe, so an unwritable install dir blocks startup.
-            eprintln!(
-                "[Bridge] Cannot create lock file {} ({}). The bridge must run from a writable folder.",
-                lock_path.to_string_lossy(),
-                e
-            );
+            eprintln!("[Bridge] {}. Cannot start without a writable lock location.", e);
             return Ok(());
         }
     };
-
-    let config_path = exe_dir.join("config.json");
-    let config_path_str = config_path.to_string_lossy().to_string();
-
-    let config = if !config_path.exists() {
-        let default_config = Config::default();
-        if let Err(e) = config::save_config(&config_path_str, &default_config) {
-            eprintln!("Failed to create default config at {}: {}", config_path_str, e);
-        }
-        default_config
-    } else {
-        match load_config(&config_path_str) {
-            Ok(c) => c,
-            Err(e) => {
-                eprintln!("Failed to parse config from {}: {}", config_path_str, e);
-                let backup_path = exe_dir.join("config.json.bak");
-                match fs::rename(&config_path, &backup_path) {
-                    Ok(_) => eprintln!("Backed up invalid config to {}", backup_path.to_string_lossy()),
-                    Err(rename_err) => eprintln!("Failed to back up invalid config to {}: {}", backup_path.to_string_lossy(), rename_err),
-                }
-
-                let default_config = Config::default();
-                if let Err(save_err) = config::save_config(&config_path_str, &default_config) {
-                    eprintln!("Failed to write default config after parse error: {}", save_err);
-                }
-                default_config
-            }
-        }
-    };
+    eprintln!(
+        "[Bridge] Storage: {:?} mode, config {} (migration: {:?})",
+        storage.mode,
+        storage.config_path.display(),
+        storage.migration
+    );
+    let config_path = storage.config_path.clone();
+    let config = config::load_or_init(&config_path);
 
     let shared_config = Arc::new(Mutex::new(config));
     let background_config = shared_config.clone();
@@ -213,7 +173,7 @@ fn main() -> eframe::Result<()> {
                 shared_config,
                 app_calibration,
                 app_status,
-                config_path_str,
+                config_path,
                 app_shutdown,
                 app_flash_pause,
                 app_bootloader_trigger,

@@ -101,6 +101,8 @@ The binary will be generated at `bridge/teams-presence-bridge-rs/target/release/
 
 The bridge automatically detects and connects to the ESP32-S3 via USB HID (VID: `0x1209`, PID: `0x0005`). It reads settings and presence-to-command mappings from `config.json` (such as colors, animations, brightness, poll interval, and transition durations) and displays a Windows system tray icon with an `egui` settings window.
 
+If more than one account is signed in to Teams (for example a work tenant plus a personal account), Teams logs a presence line for each of them and a background refresh of the other account can override your real status. Open the settings window and set **Teams Account** to the account the lamp should follow (`presenceCloudContext` in `config.json`, e.g. `https://teams.microsoft.com`). The default `Any` keeps the previous behaviour where the most recent line from any account wins.
+
 ## Verification Checklist
 
 Before full system use, confirm:

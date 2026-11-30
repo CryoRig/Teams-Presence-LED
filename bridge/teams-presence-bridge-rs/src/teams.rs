@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
@@ -19,7 +20,12 @@ pub struct TeamsClient {
     last_position: u64,
     last_file_len: u64,
     last_growth: Option<Instant>,
+    /// Most recent presence from any account; wins when no cloud filter is set.
     last_presence: Option<String>,
+    /// Most recent presence per `cloud_context` (multi-account sign-ins log each separately).
+    presence_by_cloud: BTreeMap<String, String>,
+    /// Only presence lines from this cloud context are reported; `None` means any account.
+    cloud_filter: Option<String>,
     last_dir_scan: Option<Instant>,
     system: Option<System>,
     last_process_check: Option<Instant>,
@@ -61,6 +67,8 @@ impl TeamsClient {
             last_file_len: 0,
             last_growth: None,
             last_presence: None,
+            presence_by_cloud: BTreeMap::new(),
+            cloud_filter: None,
             last_dir_scan: None,
             system: None,
             last_process_check: None,
@@ -72,6 +80,27 @@ impl TeamsClient {
         self.current_file
             .as_ref()
             .is_some_and(|path| path.exists())
+    }
+
+    /// Restrict reported presence to one account; an empty string clears the filter.
+    pub fn set_cloud_filter(&mut self, cloud_context: &str) {
+        let filter = (!cloud_context.is_empty()).then(|| cloud_context.to_string());
+        if filter != self.cloud_filter {
+            eprintln!("[TeamsClient] Presence account filter: {}", filter.as_deref().unwrap_or("any"));
+            self.cloud_filter = filter;
+        }
+    }
+
+    /// Cloud contexts seen in the log so far, sorted.
+    pub fn cloud_contexts(&self) -> Vec<String> {
+        self.presence_by_cloud.keys().filter(|k| !k.is_empty()).cloned().collect()
+    }
+
+    fn current_presence(&self) -> Option<String> {
+        match &self.cloud_filter {
+            Some(cloud) => self.presence_by_cloud.get(cloud).cloned(),
+            None => self.last_presence.clone(),
+        }
     }
 
     fn is_teams_running(&mut self) -> bool {
@@ -112,6 +141,7 @@ impl TeamsClient {
         if !self.is_teams_running() {
             // Drop the stale state so a restarted Teams does not briefly replay it
             self.last_presence = None;
+            self.presence_by_cloud.clear();
             return Some(PRESENCE_OFFLINE.to_string());
         }
 
@@ -164,7 +194,11 @@ impl TeamsClient {
                         // Only consume complete lines; a partial tail is re-read next poll.
                         self.last_position += (nl_pos + 1) as u64;
                         let text = String::from_utf8_lossy(&contents[..=nl_pos]);
-                        if let Some(status) = extract_presence(&text) {
+                        for (cloud, status) in extract_presence_updates(&text) {
+                            if !cloud.is_empty() && !self.presence_by_cloud.contains_key(&cloud) {
+                                eprintln!("[TeamsClient] Presence account seen: {cloud}");
+                            }
+                            self.presence_by_cloud.insert(cloud, status.clone());
                             self.last_presence = Some(status);
                         }
                     }
@@ -172,7 +206,7 @@ impl TeamsClient {
             }
         }
 
-        self.last_presence.clone()
+        self.current_presence()
     }
 }
 
@@ -198,26 +232,42 @@ fn newest_log_file(dir: &Path) -> Option<PathBuf> {
     newest.map(|(_, path)| path)
 }
 
-/// Last availability value from `UserPresenceAction` lines, ignoring `PresenceUnknown`.
-fn extract_presence(text: &str) -> Option<String> {
+/// `(cloud_context, availability)` for each `UserPresenceAction` line in order, ignoring
+/// `PresenceUnknown`. The context is empty when the line does not carry one.
+fn extract_presence_updates(text: &str) -> Vec<(String, String)> {
     const PREFIX: &str = "UserPresenceAction:";
     const AVAIL_KEY: &str = "availability: ";
+    const CLOUD_KEY: &str = "cloud_context: ";
 
-    let mut current_status = None;
+    let mut updates = Vec::new();
     for line in text.lines() {
         let Some(start) = line.find(PREFIX) else { continue };
         let remainder = &line[start + PREFIX.len()..];
-        let Some(avail_start) = remainder.find(AVAIL_KEY) else { continue };
-        let status_remainder = &remainder[avail_start + AVAIL_KEY.len()..];
-        // The status runs up to the closing brace of the action object.
-        if let Some(end) = status_remainder.find('}') {
-            let status = status_remainder[..end].trim();
-            if !status.is_empty() && status != "PresenceUnknown" {
-                current_status = Some(status.to_string());
-            }
+        // Both keys live inside the braces of the action object.
+        let Some(end) = remainder.find('}') else { continue };
+        let object = &remainder[..end];
+        let Some(avail_start) = object.find(AVAIL_KEY) else { continue };
+        let status = object[avail_start + AVAIL_KEY.len()..]
+            .split(',')
+            .next()
+            .unwrap_or("")
+            .trim();
+        if status.is_empty() || status == "PresenceUnknown" {
+            continue;
         }
+        let cloud = object
+            .find(CLOUD_KEY)
+            .map(|i| object[i + CLOUD_KEY.len()..].split(',').next().unwrap_or("").trim())
+            .unwrap_or("");
+        updates.push((cloud.to_string(), status.to_string()));
     }
-    current_status
+    updates
+}
+
+/// Last availability value from any account, or `None` if the text has none.
+#[cfg(test)]
+fn extract_presence(text: &str) -> Option<String> {
+    extract_presence_updates(text).pop().map(|(_, status)| status)
 }
 
 #[cfg(test)]
@@ -238,6 +288,51 @@ mod tests {
 
     fn presence_line(status: &str) -> String {
         format!("2026-11-02T10:00:00 Inf UserPresenceAction: {{availability: {status}}}")
+    }
+
+    fn cloud_presence_line(cloud: &str, status: &str) -> String {
+        format!("2026-11-07T13:36:00 0x0000e204 <INFO> native_modules::UserDataCrossCloudModule: Received Action: UserPresenceAction: {{cloud_context: {cloud}, availability: {status}}}")
+    }
+
+    #[test]
+    fn extract_presence_updates_keeps_cloud_context() {
+        let text = format!(
+            "{}\n{}\n{}\n",
+            cloud_presence_line("https://teams.microsoft.com", "Busy"),
+            cloud_presence_line("https://teams.live.com", "PresenceUnknown"),
+            cloud_presence_line("https://teams.live.com", "Available"),
+        );
+        assert_eq!(
+            extract_presence_updates(&text),
+            vec![
+                ("https://teams.microsoft.com".to_string(), "Busy".to_string()),
+                ("https://teams.live.com".to_string(), "Available".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn cloud_filter_ignores_other_accounts() {
+        let dir = tempfile::tempdir().unwrap();
+        let log = dir.path().join("MSTeams_multi.log");
+        write_log(&log, &[&cloud_presence_line("https://teams.microsoft.com", "Busy")]);
+
+        let mut client = client_for(dir.path());
+        client.set_cloud_filter("https://teams.microsoft.com");
+        assert_eq!(client.get_presence().as_deref(), Some("Busy"));
+
+        // A refresh from the second signed-in account must not override the work status.
+        write_log(&log, &[&cloud_presence_line("https://teams.live.com", "Available")]);
+        assert_eq!(client.get_presence().as_deref(), Some("Busy"));
+        assert_eq!(client.cloud_contexts(), vec!["https://teams.live.com".to_string(), "https://teams.microsoft.com".to_string()]);
+
+        // Without a filter the most recent line from any account wins (legacy behaviour).
+        client.set_cloud_filter("");
+        assert_eq!(client.get_presence().as_deref(), Some("Available"));
+
+        // Filtering on an account that has not logged yet reports nothing rather than a guess.
+        client.set_cloud_filter("https://other.example");
+        assert_eq!(client.get_presence(), None);
     }
 
     #[test]

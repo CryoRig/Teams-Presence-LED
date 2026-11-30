@@ -20,6 +20,9 @@ pub struct Config {
     pub brightness: u8,
     #[serde(default = "default_transition")]
     pub transition_duration_ms: u16,
+    /// Teams `cloud_context` whose presence drives the lamp; empty = last update from any account.
+    #[serde(default)]
+    pub presence_cloud_context: String,
     #[serde(default)]
     pub presence_map: HashMap<String, ColorCommand>,
 }
@@ -66,6 +69,7 @@ impl Default for Config {
             ping_interval_ms: default_ping_interval(),
             brightness: default_brightness(),
             transition_duration_ms: default_transition(),
+            presence_cloud_context: String::new(),
             presence_map,
         }
     }

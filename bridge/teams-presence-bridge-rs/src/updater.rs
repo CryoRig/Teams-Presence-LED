@@ -14,8 +14,29 @@ pub const GITHUB_REPO_URL: &str = "https://github.com/CryoRig/Teams-Presence-LED
 const USER_AGENT: &str = "teams-presence-bridge-rs";
 // Whole-request budget; a stalled GitHub connection must not hang the update thread forever.
 const HTTP_TIMEOUT: Duration = Duration::from_secs(60);
-// The XIAO ESP32-S3 app partition is far below this; anything larger is not our firmware.
+// Every supported board's app partition is below this; anything larger is not our firmware.
 const MAX_FIRMWARE_BYTES: u64 = 4 * 1024 * 1024;
+
+// Hardware variant bytes reported by the firmware VERSION response (protocol.md).
+pub const HW_VARIANT_XIAO_ESP32S3: u8 = 1;
+pub const HW_VARIANT_TPL01_REV_B: u8 = 2;
+
+/// Hardware variant a release firmware asset is built for.
+fn firmware_asset_variant(asset_name: &str) -> Option<u8> {
+    match asset_name {
+        "seeed_xiao_esp32s3.bin" => Some(HW_VARIANT_XIAO_ESP32S3),
+        "tpl01_rev_b.bin" => Some(HW_VARIANT_TPL01_REV_B),
+        _ => None,
+    }
+}
+
+pub fn board_name(variant: u8) -> &'static str {
+    match variant {
+        HW_VARIANT_XIAO_ESP32S3 => "XIAO ESP32-S3",
+        HW_VARIANT_TPL01_REV_B => "TPL01B",
+        _ => "unknown board",
+    }
+}
 
 #[derive(Debug, Clone, Deserialize)]
 struct GithubAsset {
@@ -34,9 +55,19 @@ struct GithubRelease {
 pub struct ReleaseInfo {
     pub version: Version,
     pub firmware_version: Version,
-    pub firmware_download_url: Option<String>,
+    /// (hardware variant, download URL) for each firmware image in the release.
+    pub firmware_download_urls: Vec<(u8, String)>,
     pub firmware_sha256sums_url: Option<String>,
     pub html_url: String,
+}
+
+impl ReleaseInfo {
+    pub fn firmware_url_for(&self, variant: u8) -> Option<&str> {
+        self.firmware_download_urls
+            .iter()
+            .find(|(v, _)| *v == variant)
+            .map(|(_, url)| url.as_str())
+    }
 }
 
 #[derive(Debug, Clone)]
@@ -83,13 +114,13 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo, Box<dyn Error>> {
 
     let version = parse_tag_to_semver(&response.tag_name)?;
 
-    let mut firmware_download_url = None;
+    let mut firmware_download_urls: Vec<(u8, String)> = Vec::new();
     let mut firmware_sha256sums_url = None;
     let mut manifest_url = None;
 
     for asset in response.assets {
-        if asset.name == "seeed_xiao_esp32s3.bin" || asset.name == "firmware.bin" {
-            firmware_download_url = Some(asset.browser_download_url);
+        if let Some(variant) = firmware_asset_variant(&asset.name) {
+            firmware_download_urls.push((variant, asset.browser_download_url));
         } else if asset.name.eq_ignore_ascii_case("SHA256SUMS.txt")
             || asset.name.eq_ignore_ascii_case("SHA256SUMS")
             || asset.name.ends_with(".sha256")
@@ -114,7 +145,7 @@ pub fn fetch_latest_release() -> Result<ReleaseInfo, Box<dyn Error>> {
     Ok(ReleaseInfo {
         version: br_ver,
         firmware_version: fw_ver,
-        firmware_download_url,
+        firmware_download_urls,
         firmware_sha256sums_url,
         html_url: response.html_url,
     })
@@ -261,10 +292,27 @@ mod tests {
 
     #[test]
     fn sha256sums_lookup_handles_binary_marker_and_missing_entries() {
-        let sums = "aaaa  firmware.bin\nbbbb *seeed_xiao_esp32s3.bin\nmalformed\n";
+        let sums = "aaaa  tpl01_rev_b.bin\nbbbb *seeed_xiao_esp32s3.bin\nmalformed\n";
         assert_eq!(expected_hash_for(sums, "seeed_xiao_esp32s3.bin").as_deref(), Some("bbbb"));
-        assert_eq!(expected_hash_for(sums, "firmware.bin").as_deref(), Some("aaaa"));
+        assert_eq!(expected_hash_for(sums, "tpl01_rev_b.bin").as_deref(), Some("aaaa"));
         assert_eq!(expected_hash_for(sums, "other.bin"), None);
+    }
+
+    #[test]
+    fn firmware_assets_are_mapped_to_their_hardware_variant() {
+        assert_eq!(firmware_asset_variant("seeed_xiao_esp32s3.bin"), Some(HW_VARIANT_XIAO_ESP32S3));
+        assert_eq!(firmware_asset_variant("tpl01_rev_b.bin"), Some(HW_VARIANT_TPL01_REV_B));
+        assert_eq!(firmware_asset_variant("firmware.bin"), None);
+
+        let release = ReleaseInfo {
+            version: Version::new(1, 0, 0),
+            firmware_version: Version::new(1, 0, 0),
+            firmware_download_urls: vec![(HW_VARIANT_TPL01_REV_B, "tpl".into())],
+            firmware_sha256sums_url: None,
+            html_url: String::new(),
+        };
+        assert_eq!(release.firmware_url_for(HW_VARIANT_TPL01_REV_B), Some("tpl"));
+        assert_eq!(release.firmware_url_for(HW_VARIANT_XIAO_ESP32S3), None);
     }
 
     #[test]

@@ -78,11 +78,12 @@ operation test.
   meets USB suspend-current limits. Whole-device low-power behavior remains a
   bring-up/review gate, not a compliance claim.
 - No custom-target firmware has been flashed onto a 40 mm prototype PCB.
-- The existing bridge updater only accepts hardware variant 1 for the published
-  XIAO firmware. That restriction is intentionally retained; initial custom-board
-  programming uses the matching build target and physical BOOT/RESET path.
+- The bridge updater installs the release image that matches the reported
+  hardware variant: `seeed_xiao_esp32s3.bin` for variant 1, `tpl01_rev_b.bin`
+  for variant 2. Initial custom-board programming uses the matching build target
+  and physical BOOT/RESET path.
 - User decision on 2026-11-11: defer custom-board bridge support until assembled
-  boards have passed basic bring-up tests. It is not a prerequisite for ordering.
+  boards have passed basic bring-up tests. Added after prototype bring-up.
 
 ## JLCPCB Service And Sourcing
 

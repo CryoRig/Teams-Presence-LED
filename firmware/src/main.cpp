@@ -9,10 +9,21 @@
 #include <soc/usb_serial_jtag_struct.h>
 #include "UsbManager.h"
 #include "protocol.h"
+#include "HardwareConfig.h"
 
 using namespace proto;
 
 UsbManager usbManager;
+
+#if TPB_LED_POWER_PIN >= 0
+template <int DATA_PIN, EOrder RGB_ORDER = GRB>
+class LampWS2812BV5Controller
+    : public fl::ClocklessControllerImpl<DATA_PIN, fl::TIMING_WS2812B_V5,
+                                         RGB_ORDER, 0, false, 300> {};
+#define TPB_LED_CHIPSET LampWS2812BV5Controller
+#else
+#define TPB_LED_CHIPSET WS2812B
+#endif
 
 
 // --- Firmware Version ---
@@ -20,11 +31,11 @@ UsbManager usbManager;
 #define FW_VERSION_MINOR 7
 #define FW_VERSION_PATCH 2
 // Hardware variant byte in the VERSION response (protocol.md). 1 = Seeed XIAO ESP32-S3.
-#define HW_VARIANT 1
+#define HW_VARIANT TPB_HW_VARIANT
 
 // --- Configuration ---
 #define LED_PIN          2        // GPIO2 (D1 on XIAO ESP32-S3) — avoids strapping pin GPIO1
-#define MAX_LEDS         64       // Buffer size; the active count is configurable and stored in NVS
+#define MAX_LEDS         TPB_MAX_LED_COUNT
 #define DEFAULT_LED_COUNT 8
 #define BRIGHTNESS       255      // Max brightness — protocol RGB values control intensity
 #define WATCHDOG_TIMEOUT 60000    // 60 seconds without PING → disconnected state
@@ -208,8 +219,12 @@ void applyLedCount(uint8_t count) {
     if (ledController) ledController->setLeds(leds, ledCount);
 }
 
+uint8_t supportedLedTypeCount() {
+    return TPB_LED_POWER_PIN < 0 ? LED_TYPE_COUNT : 1;
+}
+
 bool isValidLedType(uint8_t type) {
-    return type < LED_TYPE_COUNT;
+    return type < supportedLedTypeCount();
 }
 
 void loadLedType() {
@@ -434,7 +449,7 @@ void onUsbCommand(uint8_t cmd, uint8_t p1, uint8_t p2, uint8_t p3, uint8_t p4) {
             break;
         case CMD_GET_LED_TYPE:
             markHostAlive();
-            usbManager.sendLedType(ledType, savedLedType, LED_TYPE_COUNT, ledTypeFlags());
+            usbManager.sendLedType(ledType, savedLedType, supportedLedTypeCount(), ledTypeFlags());
             return;
         case CMD_SET_LED_TYPE:
             markHostAlive();
@@ -455,24 +470,52 @@ void onUsbCommand(uint8_t cmd, uint8_t p1, uint8_t p2, uint8_t p3, uint8_t p4) {
 }
 
 void setup() {
+#if TPB_LED_POWER_PIN >= 0
+    digitalWrite(TPB_LED_POWER_PIN, LOW);
+    pinMode(TPB_LED_POWER_PIN, OUTPUT);
+#endif
     usbManager.begin(onUsbCommand);
 
     loadLedCount();
-    ledController = &FastLED.addLeds<WS2812B, LED_PIN, GRB>(leds, MAX_LEDS);
+    ledController = &FastLED.addLeds<TPB_LED_CHIPSET, LED_PIN, GRB>(leds, MAX_LEDS);
     ledController->setLeds(leds, ledCount);
     loadLedType();
     applyLedType(savedLedType);
-    FastLED.setMaxPowerInVoltsAndMilliamps(5, 480); // Limit to 5V 480mA for USB safety (note: full white will be dimmed by FastLED to meet this budget)
+    FastLED.setMaxPowerInVoltsAndMilliamps(5, TPB_LED_BUDGET_MA);
     FastLED.setBrightness(BRIGHTNESS);
     loadCalibration();
+#if TPB_LED_POWER_PIN < 0
     showSolid(CRGB::Black);
+#else
+    lastLogicalColor = CRGB::Black;
+#endif
 
+#if TPB_LED_POWER_PIN < 0
     bootAnimation();
+#endif
 
     lastHeartbeat = millis();
 }
 
 void loop() {
+#if TPB_LED_POWER_PIN >= 0
+    static bool ledPowerEnabled = false;
+    bool enableLedPower = usbManager.ledPowerAllowed();
+    if (enableLedPower != ledPowerEnabled) {
+        digitalWrite(LED_PIN, LOW);
+        digitalWrite(TPB_LED_POWER_PIN, enableLedPower ? HIGH : LOW);
+        ledPowerEnabled = enableLedPower;
+        if (enableLedPower) {
+            delay(10);
+            fill_solid(leds, MAX_LEDS, CRGB::Black);
+            FastLED.show();
+            lastLogicalColor = CRGB::Black;
+        }
+    }
+    if (!enableLedPower) {
+        return;
+    }
+#endif
     usbManager.loop();
 
     unsigned long now = millis();

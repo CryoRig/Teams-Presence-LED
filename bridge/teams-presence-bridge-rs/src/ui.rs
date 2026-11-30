@@ -237,6 +237,32 @@ impl eframe::App for TeamsBridgeApp {
                             self.config_dirty = true;
                         }
                         ui.end_row();
+
+                        ui.label("Teams Account:");
+                        let selected = &mut self.local_config.presence_cloud_context;
+                        // A saved context that has not logged yet still needs to be selectable.
+                        let mut contexts = current_status.teams_cloud_contexts.clone();
+                        if !selected.is_empty() && !contexts.contains(selected) {
+                            contexts.push(selected.clone());
+                        }
+                        let selected_label = if selected.is_empty() { "Any (last update wins)".to_string() } else { selected.clone() };
+                        egui::ComboBox::from_id_salt("presence_cloud_context")
+                            .selected_text(selected_label)
+                            .show_ui(ui, |ui| {
+                                if ui.selectable_label(selected.is_empty(), "Any (last update wins)").clicked() && !selected.is_empty() {
+                                    selected.clear();
+                                    self.config_dirty = true;
+                                }
+                                for context in &contexts {
+                                    if ui.selectable_label(selected == context, context).clicked() && selected != context {
+                                        *selected = context.clone();
+                                        self.config_dirty = true;
+                                    }
+                                }
+                            })
+                            .response
+                            .on_hover_text("With several accounts signed in, Teams logs presence for each. Pick the account the lamp should follow.");
+                        ui.end_row();
                     });
 
                 ui.add_space(20.0);

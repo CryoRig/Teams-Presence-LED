@@ -50,6 +50,7 @@ Use the command line to run the Rust bridge application. Ensure the firmware is 
    ```
 3. **HID Connection Check:** Verify the bridge successfully detects the HID device (the XIAO ESP32-S3) in its console output/logs.
 4. **Teams Log Parsing Check:** Verify the bridge detects and parses the local Teams log files (`%LOCALAPPDATA%\Packages\MSTeams_8wekyb3d8bbwe\LocalCache\Microsoft\MSTeams\Logs`) and reports presence states in its console output/logs. Quit Teams and verify the bridge reports `Offline`.
+   - With several accounts signed in to Teams, verify the **Teams Account** combo in the settings window lists each `cloud_context` seen in the log, and that after selecting your primary account and saving, a presence line from another account no longer changes the LEDs.
 5. **System Tray UI Check:** 
    - Verify the system tray icon for the Teams Presence Bridge appears.
    - Right-click the tray icon and verify the context menu shows the ESP32 and Teams status lines, **Check for Updates**, and **Quit**.

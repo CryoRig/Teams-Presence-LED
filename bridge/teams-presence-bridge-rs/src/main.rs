@@ -27,6 +27,8 @@ const HID_RETRY_INTERVAL: Duration = Duration::from_secs(5);
 pub struct AppStatus {
     pub esp_connected: bool,
     pub teams_parsing: bool,
+    /// Teams accounts (cloud contexts) seen in the log, for the account selector.
+    pub teams_cloud_contexts: Vec<String>,
     pub firmware_version: Option<(u8, u8, u8, u8)>,
     pub update_available: bool,
 }
@@ -342,6 +344,7 @@ fn run_bridge_loop(
 
         let (poll_interval, ping_interval, brightness, transition_duration_ms) = {
             let c = config.lock_or_recover();
+            teams_client.set_cloud_filter(&c.presence_cloud_context);
             (c.poll_interval_ms, c.ping_interval_ms, c.brightness, c.transition_duration_ms)
         };
 
@@ -429,6 +432,10 @@ fn run_bridge_loop(
                 if !connected {
                     s.firmware_version = None;
                 }
+                status_changed = true;
+            }
+            if s.teams_cloud_contexts != teams_client.cloud_contexts() {
+                s.teams_cloud_contexts = teams_client.cloud_contexts();
                 status_changed = true;
             }
         }

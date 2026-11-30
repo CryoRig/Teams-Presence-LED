@@ -79,7 +79,10 @@ Forces the device into ROM bootloader/download mode (ESP32-S3) so the bridge can
 Queries the firmware version and hardware variant.
 - **Command ID:** `0x0A`
 - **Parameters:** `0x00` (ignored)
-- **Response:** Sends an Input Report with Status Code `0x0A` followed by `[Major] [Minor] [Patch] [Variant]`. Variant `1` = Seeed XIAO ESP32-S3 (the only supported hardware); the bridge refuses to offer firmware updates for any other value.
+- **Response:** Sends an Input Report with Status Code `0x0A` followed by `[Major] [Minor] [Patch] [Variant]`.
+- Variant `1` = Seeed XIAO ESP32-S3, the existing hardware target.
+- Variant `2` = TPL01B 40 mm ESP32-S3-MINI-1-N8 custom PCB (`tpl01_rev_b`).
+- The custom 40 mm target is compile-tested, not tested on fabricated hardware. The bridge still refuses published XIAO firmware updates for variant `2`; initial custom-board programming requires its matching build and physical BOOT/RESET recovery.
 
 ### 0x0B: Get LED Calibration
 Returns the active device calibration profile.
@@ -107,7 +110,7 @@ Shows steady white or mid-gray using the active calibration profile until Save L
 ### 0x0F: Get LED Count
 Returns the length of the LED chain the device currently drives. The count lives in the device's NVS, not in the bridge configuration, so it stays with the physical lamp.
 - **Parameters:** `0x00` (ignored)
-- **Response:** Status `0x0F` followed by `[Active Count] [Saved Count] [Maximum] [0x00]`. *Active* is the count in use right now (possibly previewed), *Saved* is the persisted value restored at boot, *Maximum* is the firmware buffer limit (`64`). Factory default is `8`.
+- **Response:** Status `0x0F` followed by `[Active Count] [Saved Count] [Maximum] [0x00]`. *Active* is the count in use right now (possibly previewed), *Saved* is the persisted value restored at boot, and *Maximum* is the firmware buffer limit: `64` for variant 1 and `8` for the custom 40 mm variant 2. Factory default is `8`.
 
 ### 0x10: Set LED Count
 Resizes the active chain immediately. LEDs beyond the new count are blanked before the chain shrinks.
@@ -130,7 +133,7 @@ Returns the addressable LED chipset the device drives. Like the LED count, the t
 | `2` | SK6812 RGBNW | RGBW | neutral white (~4500 K) |
 | `3` | SK6812 RGBWW | RGBW | warm white (~3000 K) |
 
-IDs are append-only. For RGBW types the firmware moves the common component of each RGB value onto the white die (`W = min(R,G,B)`, RGB reduced by `W`), so protocol colors stay unchanged and white presence states light only the white die. The white color temperature is informational in firmware 0.7.2; the three SK6812 variants produce identical output.
+IDs are append-only. Custom variant 2 is a fixed WS2812B board and reports `Type Count = 1`; selecting another LED type returns an error. Variant 1 reports all four types above. For RGBW types the firmware moves the common component of each RGB value onto the white die (`W = min(R,G,B)`, RGB reduced by `W`), so protocol colors stay unchanged and white presence states light only the white die. The white color temperature is informational in firmware 0.7.2; the three SK6812 variants produce identical output.
 
 ### 0x12: Set LED Type
 Switches the active chipset immediately; the current presence color is re-sent in the new pixel format.

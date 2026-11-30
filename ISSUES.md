@@ -225,6 +225,18 @@ Re-audit 2026-07-25: every issue re-verified against source; [VERIFIED-2026-07-2
 - WHY: Portable-folder deployment is the current expectation, but a per-user location (`%LOCALAPPDATA%\TeamsPresenceBridge\`) would allow installer-style deployment and multi-user machines.
 - FIX (deferred by decision 2026-11-02): migrate to `%LOCALAPPDATA%` with one-time copy of an existing exe-dir config.json; keep the exe-dir file as fallback for portable use.
 
+### L13 [OPEN] NEW: USB suspend current far above the 2.5 mA limit (measured on TPL01B rev B)
+- WHERE: firmware/src/main.cpp:500-517 (`loop()` returns early while `ledPowerAllowed()` is false); firmware/src/UsbManager.cpp:60-62 (`tud_mounted() && !tud_suspended()`)
+- WHAT: In USB suspend the `tpl01_rev_b` firmware (0.7.2, variant 2) only switches the LED rail off through GPIO4; the ESP32-S3 keeps running. Measured 2026-11-23 on prototype #1 from the voltage across F1 (calibrated 0.172 ohm at 220 mA): about 27 mA while the host PC was in S3 sleep, the same as awake with LEDs dark (about 27 mA). USB 2.0 allows 2.5 mA for a suspended device.
+- WHY: Not USB-compliant in suspend; relevant for battery-powered hosts and any compliance claim. The lamp works and a PC port tolerates it, so this is not a functional defect. The XIAO target (variant 1) has no rail gating at all (`ledPowerAllowed()` is always true) and was not measured.
+- FIX (deferred by decision 2026-11-23, later firmware version): enter light sleep while suspended and wake on USB resume, keeping the LED rail off and LED data low; keep state so the commanded colour returns on resume as it does now. Re-measure suspend current on the board and re-test resume, HID reconnect and the updater path on both hardware variants.
+
+### L14 [OPEN] NEW: LED rail stays on through a software restart (measured on TPL01B rev B)
+- WHERE: firmware/src/main.cpp:474-475 (`digitalWrite(TPB_LED_POWER_PIN, LOW)` before `pinMode(TPB_LED_POWER_PIN, OUTPUT)` in `setup()`); firmware/src/main.cpp:389 (`CMD_RESET` -> `ESP.restart()`)
+- WHAT: After HID RESET (0x08) on `tpl01_rev_b` firmware 0.7.2 the switched LED supply stays at about 4.9 V for the whole restart (scope on an LED 5 V pin, 2026-11-23, four restarts). It does switch off on bootloader entry (0 V in the ROM downloader) and ramps up only after USB configuration following a power-on or system reset. Likely cause: the installed Arduino core ignores `digitalWrite` on a pin not yet set as GPIO (esp32-hal-gpio.c logs "IO is not set as GPIO"), so `pinMode` enables the output with the level left in the GPIO output register: 0 after power-on or system reset, still 1 after `ESP.restart()`. The register retention is inferred from the measurement, not read back.
+- WHY: The intended rule "LED rail off until USB is configured" is not met on this one path, so the LEDs keep their last colour and current (up to about 220 mA whole-board at full white) for roughly 1.7 s while the device is unconfigured, where USB 2.0 allows 100 mA. No electrical harm to the board: the rail, LEDs and level shifter are in their normal powered state. The bridge never sends RESET; only test tools do. Variant 1 has no rail switch and is unaffected.
+- FIX (deferred by decision 2026-11-23, later firmware version): set the pin as an output first and then drive it low (or set the level through the IDF GPIO API before enabling the output). Re-check with the scope that the rail drops on HID RESET and still stays off until USB configuration after power-on.
+
 ## INFO
 
 ### I1 [DONE][VERIFIED-2026-07-25] power-limit comment mismatch

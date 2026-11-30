@@ -95,6 +95,10 @@ Use the command line to run the Rust bridge application. Ensure the firmware is 
    - Run `cargo run --example hid_cmd -- rainbow 0` and `rainbow 101`; verify `ERROR` and that the previously commanded state is unchanged.
    - On firmware 0.7.4 or newer, select **RAINBOW_RING** and verify colors rotate around the full chain; speed 100 rotates faster than speed 1. Confirm a one-LED chain cycles colors, while the original **RAINBOW** still changes all LEDs together.
    - Change brightness, calibration, LED count, and LED type while the ring is active; confirm its per-LED colors remain distinct. Verify transitions both into and out of the ring, calibration-test exit, and watchdog recovery. Firmware 0.7.3 should still support **RAINBOW**, but warn and turn off for **RAINBOW_RING**.
+10. **Bridge Self-Update Check:**
+   - Run an older release build from a writable folder with autostart enabled. Open **Check for Updates**, select **Update & Restart**, and verify the bridge restarts on the new version within a few seconds, the tray icon returns, settings are kept, the LEDs resume the current Teams state, and `TeamsPresenceBridge.exe.old` is gone afterwards.
+   - Verify the autostart setting still shows as enabled and the registry `Run` entry still points to the same path.
+   - Run the old build from a read-only folder and verify the update fails with a message, the original exe is unchanged, and **Open GitHub Release Page** still works.
 
 ---
 

@@ -99,8 +99,8 @@ impl TeamsBridgeApp {
             let receiver = tray_icon::menu::MenuEvent::receiver();
             while let Ok(event) = receiver.recv() {
                 if event.id.0 == "quit" {
-                    if menu_update_state.lock_or_recover().flash_in_progress {
-                        eprintln!("[UI] Quit ignored: firmware flash in progress");
+                    if menu_update_state.lock_or_recover().busy() {
+                        eprintln!("[UI] Quit ignored: update in progress");
                         continue;
                     }
                     shutdown_quit.store(true, std::sync::atomic::Ordering::Relaxed);
@@ -471,6 +471,7 @@ impl eframe::App for TeamsBridgeApp {
             &self.status,
             &self.flash_pause_flag,
             &self.bootloader_trigger,
+            &self.shutdown_flag,
             current_status.esp_connected,
         );
     }

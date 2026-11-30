@@ -239,6 +239,18 @@ Re-audit 2026-07-25: every issue re-verified against source; [VERIFIED-2026-07-2
 - WHY: The intended rule "LED rail off until USB is configured" is not met on this one path, so the LEDs keep their last colour and current (up to about 220 mA whole-board at full white) for roughly 1.7 s while the device is unconfigured, where USB 2.0 allows 100 mA. No electrical harm to the board: the rail, LEDs and level shifter are in their normal powered state. The bridge never sends RESET; only test tools do. Variant 1 has no rail switch and is unaffected.
 - FIX (deferred by decision 2026-11-23, later firmware version): set the pin as an output first and then drive it low (or set the level through the IDF GPIO API before enabling the output). Re-check with the scope that the rail drops on HID RESET and still stays off until USB configuration after power-on.
 
+### L15 [OPEN] NEW: bridge self-update trusts the GitHub release alone (no signature)
+- WHERE: bridge/teams-presence-bridge-rs/src/updater.rs (`download_bridge`, `download_firmware`, `verify_sha256`); .github/workflows/release.yml (`checksums` job)
+- WHAT: The bridge exe and firmware images are checked against `SHA256SUMS.txt` from the same release. This catches corrupt or truncated downloads but not a tampered release: anyone able to publish a release (compromised account or token) can replace the binaries and their hashes together, and the bridge would install them.
+- WHY: Since the bridge can now replace its own executable, a malicious release would run as the user without any manual download step.
+- FIX (deferred by decision 2026-11-30): sign `SHA256SUMS.txt` in CI with an ed25519 (minisign) key stored as a repository secret, publish the `.minisig` with the release, and verify it in the bridge with the public key compiled in (`minisign-verify` crate) before trusting any hash. Keep the private key out of the repository and plan key rotation (accept old and new key for one release). Authenticode was considered and rejected for now: a trusted certificate costs money and a self-signed one is not trusted by Windows or users.
+
+### L16 [OPEN] NEW: bridge self-update has no automatic rollback
+- WHERE: bridge/teams-presence-bridge-rs/src/self_update.rs (`install`, `cleanup_leftovers`); src/main.rs (`--post-update` startup)
+- WHAT: After the exe swap the old process exits and starts the new build. If the new build crashes on start or cannot run, nothing restores the previous version; the new instance deletes `TeamsPresenceBridge.exe.old` as soon as it holds the lock, so a manual restore needs a fresh download.
+- WHY: A broken release would leave users without a working bridge until they reinstall manually.
+- FIX (deferred by decision 2026-11-30): have the old process wait for a health signal from the new one (for example a marker file or named event written after HID/Teams initialisation) before exiting, and swap `.old` back if it does not arrive in time; keep `.old` until the new build has run successfully once. Consider a "previous version" entry in the update window.
+
 ## INFO
 
 ### I1 [DONE][VERIFIED-2026-07-25] power-limit comment mismatch
